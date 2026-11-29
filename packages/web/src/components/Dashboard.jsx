@@ -319,7 +319,7 @@ export default function Dashboard() {
         </div>
         <div className="page-actions">
           {totalMedia > 0 && (
-            <Button variant="ghost" size="sm" onClick={handleShuffle} disabled={isScanning || shuffling} icon={<Icon name="shuffle" className="icon-sm" />}>
+            <Button variant="ghost" size="sm" onClick={handleShuffle} disabled={shuffling} icon={<Icon name="shuffle" className="icon-sm" />}>
               <span className="sm-show">{shuffling ? 'Starting…' : 'Shuffle'}</span>
             </Button>
           )}
