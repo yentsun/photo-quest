@@ -234,7 +234,7 @@ function RefreshToaster() {
           <div className="refresh-toaster-body">
             <p className="refresh-toaster-title">{title}</p>
             {detail && <p className="refresh-toaster-detail">{detail}</p>}
-            <ProgressBar value={pct} width={20} showPct={false} indeterminate={indeterminate} />
+            <ProgressBar value={pct} width={20} indeterminate={indeterminate} />
           </div>
           <IconButton
             icon={<Icon name="close" className="icon-sm" />}
