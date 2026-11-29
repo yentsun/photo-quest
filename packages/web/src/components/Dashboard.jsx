@@ -83,7 +83,7 @@ export default function Dashboard() {
   const { addFolderWithPath, refreshLibrary } = useMediaActions();
   const { signal, bump } = useRefresh();
   const slideshow = useSlideshow();
-  const { isScanning, isRefreshing, setIsRefreshing, setStatusMessage } = useScan();
+  const { isScanning, isRefreshing, setIsRefreshing, setRefreshFolder, setStatusMessage } = useScan();
   const [lastRefresh, setLastRefresh] = useState(loadLastRefresh);
   const pendingShuffle = useRef(false);
   const [shuffling, setShuffling] = useState(false);
@@ -233,7 +233,10 @@ export default function Dashboard() {
     setIsRefreshing(true);
     setStatusMessage('Refreshing library...');
     try {
-      const result = await refreshLibrary(rootFolders, (progress) => setStatusMessage(progress));
+      const result = await refreshLibrary(rootFolders, ({ index, total, path }) => {
+        setRefreshFolder({ index, total, path });
+        setStatusMessage(`Scanning ${path.split(/[/\\]/).pop()} (${index}/${total})...`);
+      });
       const totalFolders = result.serverFolders + result.clientFolders;
       const failed = result.failedFolders || 0;
       const summary = {
@@ -251,6 +254,7 @@ export default function Dashboard() {
       setStatusMessage('Refresh failed: ' + err.message);
     } finally {
       setIsRefreshing(false);
+      setRefreshFolder(null);
     }
   };
 

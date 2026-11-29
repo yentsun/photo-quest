@@ -21,6 +21,8 @@ const ScanContext = createContext({ isScanning: false, isRefreshing: false });
 export function ScanProvider({ children }) {
   const [isScanning, setIsScanning] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  /* { index, total, path } for the folder the Refresh loop is currently on. */
+  const [refreshFolder, setRefreshFolder] = useState(null);
   const [statusMessage, setStatusMessageState] = useState(null);
   const dismissTimer = useRef(null);
   /* Set to true by the Stop/import-cancel handler so any long-running refresh
@@ -42,7 +44,7 @@ export function ScanProvider({ children }) {
   }, []);
 
   return (
-    <ScanContext.Provider value={{ isScanning, setIsScanning, isRefreshing, setIsRefreshing, statusMessage, setStatusMessage, abortRef, abortRefresh }}>
+    <ScanContext.Provider value={{ isScanning, setIsScanning, isRefreshing, setIsRefreshing, refreshFolder, setRefreshFolder, statusMessage, setStatusMessage, abortRef, abortRefresh }}>
       {children}
     </ScanContext.Provider>
   );

@@ -65,7 +65,7 @@ export function useMediaActions() {
       if (abortRef.current) break;
       const folderPath = folderPaths[i];
       try {
-        onProgress?.(`Scanning ${folderPath.split(/[/\\]/).pop()} (${i + 1}/${folderPaths.length})...`);
+        onProgress?.({ index: i + 1, total: folderPaths.length, path: folderPath });
         const result = await scanMediaApi(folderPath);
         newFiles += result.total || 0;
         scannedFolders++;

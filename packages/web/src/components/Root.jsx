@@ -31,7 +31,7 @@ function RefreshToaster() {
   const pendingRemovals = useRef(new Set());
   const removalTimer = useRef(null);
   const { bump } = useRefresh();
-  const { setIsScanning, isRefreshing, statusMessage, abortRefresh } = useScan();
+  const { setIsScanning, isRefreshing, refreshFolder, statusMessage, abortRefresh } = useScan();
 
   const updateScan = useCallback((scanId, patch) => {
     setScans(prev => ({
@@ -179,9 +179,12 @@ function RefreshToaster() {
   const showScanPanel = activeScans.length > 0 || isRefreshing;
 
   const folderName = (p) => (p ? p.split(/[/\\]/).filter(Boolean).pop() : 'folder');
+  const folderLabel = refreshFolder
+    ? `Folder ${refreshFolder.index} of ${refreshFolder.total}`
+    : null;
 
   let title = 'Refreshing library…';
-  let detail = null;
+  let detail = folderLabel;
   let pct = 0;
   let indeterminate = false;
 
@@ -191,18 +194,21 @@ function RefreshToaster() {
       ? `Scanning ${folderName(discovering[0].dirPath)}…`
       : `Scanning ${discovering.length} folders…`;
     const found = discovering.reduce((n, s) => n + (s.files || 0), 0);
-    detail = found > 0
+    const foundText = found > 0
       ? `${found} media file${found === 1 ? '' : 's'} found`
       : 'Looking for media files…';
+    detail = [folderLabel, foundText].filter(Boolean).join(' · ');
   } else if (refreshingDates.length > 0) {
     const done = refreshingDates.reduce((n, s) => n + (s.processed || 0), 0);
     const total = refreshingDates.reduce((n, s) => n + (s.total || 0), 0);
     title = `Refreshing dates… ${done}/${total}`;
+    detail = folderLabel;
     pct = total ? (done / total) * 100 : 0;
   } else if (importing.length > 0) {
     const done = importing.reduce((n, s) => n + (s.processed || 0), 0);
     const total = importing.reduce((n, s) => n + (s.total || 0), 0);
     title = `Importing… ${done}/${total}`;
+    detail = null;
     pct = total ? (done / total) * 100 : 0;
   } else {
     indeterminate = true;
