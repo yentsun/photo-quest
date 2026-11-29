@@ -179,38 +179,27 @@ function RefreshToaster() {
   const showScanPanel = activeScans.length > 0 || isRefreshing;
 
   const folderName = (p) => (p ? p.split(/[/\\]/).filter(Boolean).pop() : 'folder');
-  const folderLabel = refreshFolder
-    ? `Folder ${refreshFolder.index} of ${refreshFolder.total}`
-    : null;
 
   const datesDone = refreshingDates.reduce((n, s) => n + (s.processed || 0), 0);
   const datesTotal = refreshingDates.reduce((n, s) => n + (s.total || 0), 0);
   const importDone = importing.reduce((n, s) => n + (s.processed || 0), 0);
   const importTotal = importing.reduce((n, s) => n + (s.total || 0), 0);
 
-  let stage = 0;
   let phaseName = '';
-  let phaseText = 'Starting…';
   let pct = 0;
   let indeterminate = false;
 
   if (discovering.length > 0) {
     indeterminate = true;
-    stage = 1;
     const name = discovering.length === 1
       ? folderName(discovering[0].dirPath)
       : `${discovering.length} folders`;
     phaseName = `Scanning ${name}`;
-    phaseText = `${phaseName}…`;
   } else if (refreshingDates.length > 0) {
-    stage = 2;
     phaseName = 'Refreshing dates';
-    phaseText = `${phaseName}…`;
     pct = datesTotal ? (datesDone / datesTotal) * 100 : 0;
   } else if (importing.length > 0) {
-    stage = 3;
     phaseName = 'Importing';
-    phaseText = `${phaseName}…`;
     pct = importTotal ? (importDone / importTotal) * 100 : 0;
   } else {
     indeterminate = true;
@@ -219,15 +208,12 @@ function RefreshToaster() {
   /* One bar for the whole Refresh: completed folders plus the date-refresh
      fraction of the folder in progress. Phase-specific bars are used only for
      scans not started by the Refresh loop. */
-  let title = phaseText;
-  let detail = null;
+  let message = phaseName ? `${phaseName}…` : 'Starting…';
   if (isRefreshing) {
-    title = 'Refreshing library…';
-    detail = [
-      folderLabel,
-      stage > 0 ? `Stage ${stage} of 3` : null,
-      phaseName,
-    ].filter(Boolean).join(' · ');
+    const position = refreshFolder
+      ? `${refreshFolder.index}/${refreshFolder.total}`
+      : null;
+    message = [position, phaseName || 'Refreshing library'].filter(Boolean).join(' · ');
     if (refreshFolder?.total > 0) {
       const inFolder = datesTotal > 0 ? datesDone / datesTotal : 0;
       pct = ((refreshFolder.index - 1 + inFolder) / refreshFolder.total) * 100;
@@ -243,8 +229,7 @@ function RefreshToaster() {
         <div className="toaster toaster-info refresh-toaster">
           <span className="spinner spinner-sm" />
           <div className="refresh-toaster-body">
-            <p className="refresh-toaster-title">{title}</p>
-            {detail && <p className="refresh-toaster-detail">{detail}</p>}
+            <p className="refresh-toaster-title">{message}</p>
             <ProgressBar value={pct} width={20} indeterminate={indeterminate} />
           </div>
           <IconButton

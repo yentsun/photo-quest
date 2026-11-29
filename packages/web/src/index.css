@@ -1228,7 +1228,9 @@ body {
 .refresh-toaster { position: static; min-width: 280px; }
 .refresh-toaster-body { display: flex; flex-direction: column; gap: 6px; flex: 1; min-width: 0; }
 .refresh-toaster-title { margin: 0; font-size: var(--fs-sm); }
-.refresh-toaster-detail { margin: 0; color: var(--sol-text-mut); font-size: var(--fs-xs); }
+/* Keep the empty track subtle so the filled portion reads as progress. */
+.refresh-toaster .ascii-meter-cell { background: rgba(255, 255, 255, 0.08); }
+.refresh-toaster .ascii-meter-pct { color: var(--sol-text-em); }
 .last-refresh { color: var(--sol-text-mut); }
 
 /* ─── Transcodes page ─── */
