@@ -17,6 +17,7 @@ import os from 'node:os';
 import { DatabaseSync as Database } from 'node:sqlite';
 import { CREATE_MEDIA_TABLE, CREATE_JOBS_TABLE, CREATE_SCANS_TABLE, CREATE_IMPORT_QUEUE_TABLE, CREATE_FOLDERS_TABLE, CREATE_FAILED_SNAPSHOT_TABLE, SCAN_STATUS, IMPORT_STATUS, MEDIA_STATUS, HASH_VERSION } from '@photo-quest/shared';
 import scanMedia, { processOneItem, resumeIncompleteScans, abortDiscoveryWalk } from '../ops/scanMedia.js';
+import { addSseClient, removeSseClient } from '../src/sse.js';
 
 /* These tests drive the import queue synchronously via drainQueue(), so the
    background scan worker must not spawn: it opens the real `DB_PATH` database
@@ -416,6 +417,52 @@ test('scanMedia — deduplication', async (t) => {
     const refreshed = db.prepare('SELECT date_taken FROM media WHERE id = ?').get(target.id);
     t.assert.strictEqual(refreshed.date_taken, refreshedDate.toISOString());
   });
+});
+
+/* ------------------------------------------------------------------ */
+/*  Progress events                                                    */
+/* ------------------------------------------------------------------ */
+
+test('scanMedia — broadcasts discovery and date-refresh progress', async (t) => {
+  const root = createFixtureTree();
+  const db = makeDb();
+  const { ctx } = makeContext(db);
+  const scan = scanMedia.bind(ctx);
+  const client = { chunks: [], write(data) { client.chunks.push(data); } };
+
+  addSseClient(client);
+  try {
+    const first = await scan(root);
+    await drainQueue(db, first.scanId, ctx[1]);
+
+    client.chunks.length = 0;
+    const second = await scan(root);
+
+    const events = client.chunks.map(chunk =>
+      JSON.parse(chunk.replace(/^data: /, '').trim()));
+
+    const started = events.find(e => e.type === 'scan_started');
+    t.assert.ok(started, 'scan_started is broadcast');
+    t.assert.strictEqual(started.scanId, second.scanId);
+
+    const walk = events.filter(e => e.type === 'scan_progress' && e.phase === 'discovering');
+    t.assert.ok(walk.length > 0, 'discovery progress is broadcast');
+    const lastWalk = walk.at(-1);
+    t.assert.strictEqual(lastWalk.scanId, second.scanId);
+    t.assert.strictEqual(lastWalk.files, 5);
+    t.assert.strictEqual(lastWalk.directories, 4);
+
+    const dates = events.filter(e => e.type === 'scan_progress' && e.phase === 'refreshing_dates');
+    t.assert.ok(dates.length > 0, 'date-refresh progress is broadcast');
+    t.assert.deepStrictEqual(
+      { scanId: dates.at(-1).scanId, processed: dates.at(-1).processed, total: dates.at(-1).total },
+      { scanId: second.scanId, processed: 5, total: 5 },
+    );
+  } finally {
+    removeSseClient(client);
+    cleanup(root);
+    db.close();
+  }
 });
 
 /* ------------------------------------------------------------------ */

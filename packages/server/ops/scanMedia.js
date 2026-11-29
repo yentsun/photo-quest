@@ -271,11 +271,21 @@ export default async function (dirPath) {
   const abortController = new AbortController();
   discoveryAborts.set(scanId, abortController);
 
+  broadcastSse({ type: 'scan_started', scanId, dirPath });
+
   logger.debug(`walking directory tree (scan ${scanId})`);
   let files;
   const tWalk = performance.now();
+  const walkStats = { directories: 0, files: 0 };
+  const reportWalk = makeProgressReporter(scanId, 'discovering');
   try {
-    files = await findMediaFiles(dirPath, abortController.signal);
+    files = await findMediaFiles(
+      dirPath,
+      abortController.signal,
+      walkStats,
+      () => reportWalk({ directories: walkStats.directories, files: walkStats.files }),
+    );
+    reportWalk({ directories: walkStats.directories, files: walkStats.files }, true);
   } catch (err) {
     if (err?.name === 'AbortError') {
       db.prepare('UPDATE scans SET status = ? WHERE id = ?').run(SCAN_STATUS.CANCELLED, scanId);
@@ -346,15 +356,21 @@ export default async function (dirPath) {
     const updateDateStmt = db.prepare(
       'UPDATE media SET date_taken = ? WHERE id = ? AND hidden = 0'
     );
+    const reportDates = makeProgressReporter(scanId, 'refreshing_dates');
+    const dateTotal = existingRows.length;
+    reportDates({ processed: 0, total: dateTotal }, true);
     let refreshed = 0;
-    for (const row of existingRows) {
+    for (let i = 0; i < existingRows.length; i++) {
+      const row = existingRows[i];
       try {
         const fileStat = await fsp.stat(row.path);
         const dateTaken = await getCaptureDate(row.path, row.type, fileStat.mtime);
         updateDateStmt.run(dateTaken, row.id);
         refreshed++;
       } catch { /* The file may have vanished; preserve its prior date. */ }
+      reportDates({ processed: i + 1, total: dateTotal });
     }
+    reportDates({ processed: dateTotal, total: dateTotal }, true);
     console.log(`[DBG][scan] REFRESH-DATES ${(performance.now() - tRefreshDates).toFixed(0)}ms rows=${existingRows.length} refreshed=${refreshed}`);
   }
 
@@ -400,27 +416,50 @@ export default async function (dirPath) {
 }
 
 /**
+ * Build a throttled SSE progress reporter for one scan phase.
+ *
+ * Directory walks and date refreshes can touch thousands of entries; sending
+ * every step would flood the SSE channel. The first and final reports always
+ * go out, intermediate ones at most every 250 ms.
+ */
+function makeProgressReporter(scanId, phase, intervalMs = 250) {
+  let lastSent = null;
+  return (payload, force = false) => {
+    const now = performance.now();
+    if (!force && lastSent !== null && now - lastSent < intervalMs) return;
+    lastSent = now;
+    broadcastSse({ type: 'scan_progress', scanId, phase, ...payload });
+  };
+}
+
+/**
  * Recursively find all files with a supported media extension.
  *
  * Async so the walk yields to the event loop between directory reads — the
  * previous synchronous `readdirSync` recursion blocked the request thread for
  * the whole walk, making the scan uncancellable and the server unresponsive.
  * Aborts cooperatively *after* each directory read by throwing an AbortError.
+ *
+ * `stats` accumulates directories visited and media files seen so the caller
+ * can broadcast discovery progress; `onProgress` fires after each directory.
  */
-async function findMediaFiles(dirPath, signal) {
+async function findMediaFiles(dirPath, signal, stats, onProgress) {
   const results = [];
   const entries = await fsp.readdir(dirPath, { withFileTypes: true });
+  if (stats) stats.directories++;
 
   for (const entry of entries) {
     if (signal?.aborted) throw new DOMException('Scan aborted', 'AbortError');
     const fullPath = path.join(dirPath, entry.name);
 
     if (entry.isDirectory()) {
-      results.push(...await findMediaFiles(fullPath, signal));
+      results.push(...await findMediaFiles(fullPath, signal, stats, onProgress));
     } else if (isMediaFile(fullPath)) {
       results.push(fullPath);
+      if (stats) stats.files++;
     }
   }
 
+  onProgress?.();
   return results;
 }

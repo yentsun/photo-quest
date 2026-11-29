@@ -1228,6 +1228,8 @@ body {
 .refresh-toaster { position: static; min-width: 280px; }
 .refresh-toaster-body { display: flex; flex-direction: column; gap: 6px; flex: 1; min-width: 0; }
 .refresh-toaster-title { margin: 0; font-size: var(--fs-sm); }
+.refresh-toaster-detail { margin: 0; color: var(--sol-text-mut); font-size: var(--fs-xs); }
+.last-refresh { color: var(--sol-text-mut); }
 
 /* ─── Transcodes page ─── */
 .transcodes-actions { display: flex; gap: 8px; margin: 8px 0 12px; }

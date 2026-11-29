@@ -13,40 +13,66 @@ import { JOB_STATUS } from '@photo-quest/shared';
  * Global refresh/import toaster. Surfaces two things as fixed-position toasts
  * (bottom-right, stacking on top of each other):
  *
- *  1. Live import progress — "Importing… N/M" with an animated progress bar and
- *     a Stop button — shown for the duration of an active scan.
+ *  1. Live scan progress — discovery ("Scanning <folder>…", indeterminate),
+ *     date refresh and import ("N/M") with a Stop button — shown for the
+ *     duration of every active scan.
  *  2. Transient status messages — "Refreshing library…", "Imported N files.",
  *     refresh failures, etc. — surfaced via the ScanContext by Dashboard.
  *
- * Auto-dismisses: the status message clears on a timer; progress disappears
- * when the tracked scan completes or is cancelled.
+ * Auto-dismisses: the status message clears on a timer; scan progress
+ * disappears when the last tracked scan completes or is cancelled.
  */
 function RefreshToaster() {
-  const [progress, setProgress] = useState(null);
-  const trackedScanRef = useRef(null);
+  /* Active scans keyed by id. A Refresh dispatches one scan per folder while
+     earlier scans may still be importing, so progress must span all of them
+     instead of tracking only the first. */
+  const [scans, setScans] = useState({});
   /* Media ids the server removed, batched so a merge/cleanup triggers one purge. */
   const pendingRemovals = useRef(new Set());
   const removalTimer = useRef(null);
   const { bump } = useRefresh();
-  const { isScanning, setIsScanning, statusMessage, abortRefresh } = useScan();
+  const { setIsScanning, isRefreshing, statusMessage, abortRefresh } = useScan();
+
+  const updateScan = useCallback((scanId, patch) => {
+    setScans(prev => ({
+      ...prev,
+      [scanId]: { ...(prev[scanId] || {}), ...patch },
+    }));
+  }, []);
+
+  const removeScan = useCallback((scanId) => {
+    setScans(prev => {
+      if (!prev[scanId]) return prev;
+      const next = { ...prev };
+      delete next[scanId];
+      return next;
+    });
+  }, []);
 
   const syncFromServer = useCallback(() => {
     fetch('/scans')
       .then(r => r.json())
-      .then(scans => {
-        const active = scans.find(s => s.status === 'importing' || s.status === 'discovering');
-        if (active) {
-          trackedScanRef.current = active.id;
-          setProgress({ total: active.total, processed: active.processed, scanId: active.id });
-          setIsScanning(true);
-        } else {
-          trackedScanRef.current = null;
-          setProgress(null);
-          setIsScanning(false);
+      .then(list => {
+        const next = {};
+        for (const scan of list) {
+          if (scan.status !== 'discovering' && scan.status !== 'importing') continue;
+          next[scan.id] = {
+            phase: scan.status === 'importing' ? 'importing' : 'discovering',
+            dirPath: scan.dir_path,
+            processed: scan.processed,
+            total: scan.total,
+          };
         }
+        setScans(next);
       })
       .catch(() => {});
-  }, [setIsScanning]);
+  }, []);
+
+  const activeCount = Object.keys(scans).length;
+
+  useEffect(() => {
+    setIsScanning(activeCount > 0);
+  }, [activeCount, setIsScanning]);
 
   useEffect(() => {
     let es = null;
@@ -62,31 +88,44 @@ function RefreshToaster() {
         try {
           const data = JSON.parse(event.data);
 
+          if (data.type === 'scan_started') {
+            updateScan(data.scanId, {
+              phase: 'discovering',
+              dirPath: data.dirPath,
+              directories: 0,
+              files: 0,
+            });
+            return;
+          }
+
+          if (data.type === 'scan_progress') {
+            updateScan(data.scanId, data.phase === 'discovering'
+              ? { phase: 'discovering', directories: data.directories, files: data.files }
+              : { phase: data.phase, processed: data.processed, total: data.total });
+            return;
+          }
+
           if (data.type === 'import_started') {
-            if (trackedScanRef.current == null) {
-              trackedScanRef.current = data.scanId;
-              setProgress({ total: data.total, processed: data.processed, scanId: data.scanId });
-              setIsScanning(true);
-            }
+            updateScan(data.scanId, {
+              phase: 'importing',
+              processed: data.processed,
+              total: data.total,
+            });
             return;
           }
 
           if (data.type === 'import_progress') {
-            if (data.scanId !== trackedScanRef.current) return;
-            setProgress({ total: data.total, processed: data.processed, scanId: data.scanId });
-            setIsScanning(true);
-            if (data.processed - (progress?.lastBump ?? 0) >= 50) {
-              setProgress(p => p ? { ...p, lastBump: data.processed } : p);
-              bump();
-            }
+            updateScan(data.scanId, {
+              phase: 'importing',
+              processed: data.processed,
+              total: data.total,
+            });
+            if (data.processed % 50 === 0) bump();
             return;
           }
 
           if (data.type === 'import_complete' || data.type === 'import_cancelled') {
-            if (data.scanId !== trackedScanRef.current) return;
-            trackedScanRef.current = null;
-            setProgress(null);
-            setIsScanning(false);
+            removeScan(data.scanId);
             setTimeout(bump, 500);
             return;
           }
@@ -118,52 +157,76 @@ function RefreshToaster() {
       if (removalTimer.current) clearTimeout(removalTimer.current);
       es?.close();
     };
-  }, [bump, setIsScanning, syncFromServer]);
-
-  useEffect(() => {
-    if (progress && trackedScanRef.current == null) {
-      const interval = setInterval(() => {
-        syncFromServer();
-        if (trackedScanRef.current != null) clearInterval(interval);
-      }, 2000);
-      return () => clearInterval(interval);
-    }
-  }, [progress, syncFromServer]);
+  }, [bump, syncFromServer, updateScan, removeScan]);
 
   const handleCancel = useCallback(async () => {
     /* Stop the client-side refresh loop from firing new folder scans. */
     abortRefresh();
-    const scanId = progress?.scanId ?? trackedScanRef.current;
-    if (!scanId) return;
-    try {
-      await cancelScan(scanId);
-    } catch (err) {
-      if (!err.message?.includes('already')) console.error('Failed to cancel scan:', err);
+    const scanIds = Object.keys(scans).map(Number);
+    for (const scanId of scanIds) {
+      try {
+        await cancelScan(scanId);
+      } catch (err) {
+        if (!err.message?.includes('already')) console.error('Failed to cancel scan:', err);
+      }
     }
-  }, [progress?.scanId, abortRefresh]);
+  }, [scans, abortRefresh]);
 
-  const pct = progress?.total ? (progress.processed / progress.total) * 100 : 0;
+  const activeScans = Object.values(scans);
+  const discovering = activeScans.filter(s => s.phase === 'discovering');
+  const refreshingDates = activeScans.filter(s => s.phase === 'refreshing_dates');
+  const importing = activeScans.filter(s => s.phase === 'importing');
+  const showScanPanel = activeScans.length > 0 || isRefreshing;
+
+  const folderName = (p) => (p ? p.split(/[/\\]/).filter(Boolean).pop() : 'folder');
+
+  let title = 'Refreshing library…';
+  let detail = null;
+  let pct = 0;
+  let indeterminate = false;
+
+  if (discovering.length > 0) {
+    indeterminate = true;
+    title = discovering.length === 1
+      ? `Scanning ${folderName(discovering[0].dirPath)}…`
+      : `Scanning ${discovering.length} folders…`;
+    const found = discovering.reduce((n, s) => n + (s.files || 0), 0);
+    detail = found > 0
+      ? `${found} media file${found === 1 ? '' : 's'} found`
+      : 'Looking for media files…';
+  } else if (refreshingDates.length > 0) {
+    const done = refreshingDates.reduce((n, s) => n + (s.processed || 0), 0);
+    const total = refreshingDates.reduce((n, s) => n + (s.total || 0), 0);
+    title = `Refreshing dates… ${done}/${total}`;
+    pct = total ? (done / total) * 100 : 0;
+  } else if (importing.length > 0) {
+    const done = importing.reduce((n, s) => n + (s.processed || 0), 0);
+    const total = importing.reduce((n, s) => n + (s.total || 0), 0);
+    title = `Importing… ${done}/${total}`;
+    pct = total ? (done / total) * 100 : 0;
+  } else {
+    indeterminate = true;
+  }
 
   return (
     <div className="refresh-toaster-stack">
-      {trackedScanRef.current != null && (
+      {showScanPanel && (
         <div className="toaster toaster-info refresh-toaster">
           <span className="spinner spinner-sm" />
           <div className="refresh-toaster-body">
-            <p className="refresh-toaster-title">
-              Importing… {progress ? `${progress.processed}/${progress.total}` : ''}
-            </p>
-            <ProgressBar value={pct} width={20} showPct={false} />
+            <p className="refresh-toaster-title">{title}</p>
+            {detail && <p className="refresh-toaster-detail">{detail}</p>}
+            <ProgressBar value={pct} width={20} showPct={false} indeterminate={indeterminate} />
           </div>
           <IconButton
             icon={<Icon name="close" className="icon-sm" />}
-            label="Stop import"
+            label={isRefreshing ? 'Stop refresh' : 'Stop import'}
             size="sm"
             onClick={handleCancel}
           />
         </div>
       )}
-      {!isScanning && statusMessage && (
+      {!showScanPanel && statusMessage && (
         <div className="toaster toaster-info refresh-toaster">
           <div className="refresh-toaster-body">
             <p className="refresh-toaster-title">{statusMessage}</p>
