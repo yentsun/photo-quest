@@ -188,22 +188,29 @@ function RefreshToaster() {
   const importDone = importing.reduce((n, s) => n + (s.processed || 0), 0);
   const importTotal = importing.reduce((n, s) => n + (s.total || 0), 0);
 
+  let stage = 0;
+  let phaseName = '';
   let phaseText = 'Starting…';
   let pct = 0;
   let indeterminate = false;
 
   if (discovering.length > 0) {
     indeterminate = true;
+    stage = 1;
     const name = discovering.length === 1
       ? folderName(discovering[0].dirPath)
       : `${discovering.length} folders`;
-    const found = discovering.reduce((n, s) => n + (s.files || 0), 0);
-    phaseText = `Scanning ${name}…${found > 0 ? ` — ${found} media file${found === 1 ? '' : 's'} found` : ''}`;
+    phaseName = `Scanning ${name}`;
+    phaseText = `${phaseName}…`;
   } else if (refreshingDates.length > 0) {
-    phaseText = `Refreshing dates… ${datesDone}/${datesTotal}`;
+    stage = 2;
+    phaseName = 'Refreshing dates';
+    phaseText = `${phaseName}…`;
     pct = datesTotal ? (datesDone / datesTotal) * 100 : 0;
   } else if (importing.length > 0) {
-    phaseText = `Importing… ${importDone}/${importTotal}`;
+    stage = 3;
+    phaseName = 'Importing';
+    phaseText = `${phaseName}…`;
     pct = importTotal ? (importDone / importTotal) * 100 : 0;
   } else {
     indeterminate = true;
@@ -216,7 +223,11 @@ function RefreshToaster() {
   let detail = null;
   if (isRefreshing) {
     title = 'Refreshing library…';
-    detail = [folderLabel, phaseText].filter(Boolean).join(' · ');
+    detail = [
+      folderLabel,
+      stage > 0 ? `Stage ${stage} of 3` : null,
+      phaseName,
+    ].filter(Boolean).join(' · ');
     if (refreshFolder?.total > 0) {
       const inFolder = datesTotal > 0 ? datesDone / datesTotal : 0;
       pct = ((refreshFolder.index - 1 + inFolder) / refreshFolder.total) * 100;
