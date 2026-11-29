@@ -183,35 +183,47 @@ function RefreshToaster() {
     ? `Folder ${refreshFolder.index} of ${refreshFolder.total}`
     : null;
 
-  let title = 'Refreshing library…';
-  let detail = folderLabel;
+  const datesDone = refreshingDates.reduce((n, s) => n + (s.processed || 0), 0);
+  const datesTotal = refreshingDates.reduce((n, s) => n + (s.total || 0), 0);
+  const importDone = importing.reduce((n, s) => n + (s.processed || 0), 0);
+  const importTotal = importing.reduce((n, s) => n + (s.total || 0), 0);
+
+  let phaseText = 'Starting…';
   let pct = 0;
   let indeterminate = false;
 
   if (discovering.length > 0) {
     indeterminate = true;
-    title = discovering.length === 1
-      ? `Scanning ${folderName(discovering[0].dirPath)}…`
-      : `Scanning ${discovering.length} folders…`;
+    const name = discovering.length === 1
+      ? folderName(discovering[0].dirPath)
+      : `${discovering.length} folders`;
     const found = discovering.reduce((n, s) => n + (s.files || 0), 0);
-    const foundText = found > 0
-      ? `${found} media file${found === 1 ? '' : 's'} found`
-      : 'Looking for media files…';
-    detail = [folderLabel, foundText].filter(Boolean).join(' · ');
+    phaseText = `Scanning ${name}…${found > 0 ? ` — ${found} media file${found === 1 ? '' : 's'} found` : ''}`;
   } else if (refreshingDates.length > 0) {
-    const done = refreshingDates.reduce((n, s) => n + (s.processed || 0), 0);
-    const total = refreshingDates.reduce((n, s) => n + (s.total || 0), 0);
-    title = `Refreshing dates… ${done}/${total}`;
-    detail = folderLabel;
-    pct = total ? (done / total) * 100 : 0;
+    phaseText = `Refreshing dates… ${datesDone}/${datesTotal}`;
+    pct = datesTotal ? (datesDone / datesTotal) * 100 : 0;
   } else if (importing.length > 0) {
-    const done = importing.reduce((n, s) => n + (s.processed || 0), 0);
-    const total = importing.reduce((n, s) => n + (s.total || 0), 0);
-    title = `Importing… ${done}/${total}`;
-    detail = null;
-    pct = total ? (done / total) * 100 : 0;
+    phaseText = `Importing… ${importDone}/${importTotal}`;
+    pct = importTotal ? (importDone / importTotal) * 100 : 0;
   } else {
     indeterminate = true;
+  }
+
+  /* One bar for the whole Refresh: completed folders plus the date-refresh
+     fraction of the folder in progress. Phase-specific bars are used only for
+     scans not started by the Refresh loop. */
+  let title = phaseText;
+  let detail = null;
+  if (isRefreshing) {
+    title = 'Refreshing library…';
+    detail = [folderLabel, phaseText].filter(Boolean).join(' · ');
+    if (refreshFolder?.total > 0) {
+      const inFolder = datesTotal > 0 ? datesDone / datesTotal : 0;
+      pct = ((refreshFolder.index - 1 + inFolder) / refreshFolder.total) * 100;
+      indeterminate = datesTotal === 0;
+    } else {
+      indeterminate = true;
+    }
   }
 
   return (
