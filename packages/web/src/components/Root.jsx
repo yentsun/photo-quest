@@ -230,7 +230,7 @@ function RefreshToaster() {
           <span className="spinner spinner-sm" />
           <div className="refresh-toaster-body">
             <p className="refresh-toaster-title">{message}</p>
-            <ProgressBar value={pct} width={20} indeterminate={indeterminate} />
+            <ProgressBar value={pct} width={40} indeterminate={indeterminate} />
           </div>
           <IconButton
             icon={<Icon name="close" className="icon-sm" />}
