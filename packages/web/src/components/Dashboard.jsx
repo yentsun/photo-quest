@@ -6,6 +6,7 @@ import { useSlideshow } from '../contexts/SlideshowContext.jsx';
 import { useScan } from '../contexts/ScanContext.jsx';
 import { fetchFolders, fetchMedia, getLastFolders } from '../utils/api.js';
 import { getPageCache, setPageCache, isPageCacheValid } from '../utils/pageCache.js';
+import { formatRefreshAge, loadLastRefresh, saveLastRefresh } from '../utils/refreshStatus.js';
 import usePersistedState from '../hooks/usePersistedState.js';
 import { idbGetFolders } from '../services/idb.js';
 import { FolderCard, MediaGrid } from './media/index.js';
@@ -82,9 +83,19 @@ export default function Dashboard() {
   const { addFolderWithPath, refreshLibrary } = useMediaActions();
   const { signal, bump } = useRefresh();
   const slideshow = useSlideshow();
-  const { isScanning, setStatusMessage } = useScan();
+  const { isScanning, isRefreshing, setIsRefreshing, setRefreshFolder, setStatusMessage } = useScan();
+  const [lastRefresh, setLastRefresh] = useState(loadLastRefresh);
+  const [now, setNow] = useState(() => Date.now());
   const pendingShuffle = useRef(false);
   const [shuffling, setShuffling] = useState(false);
+
+  /* Keep the relative "Last refreshed …" label aging while the page is idle. */
+  useEffect(() => {
+    if (!lastRefresh) return undefined;
+    setNow(Date.now());
+    const id = setInterval(() => setNow(Date.now()), 60000);
+    return () => clearInterval(id);
+  }, [lastRefresh]);
 
   useEffect(() => { slideshow.stop(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -228,16 +239,35 @@ export default function Dashboard() {
       setStatusMessage('No folders to refresh. Add a folder first.');
       return;
     }
+    setIsRefreshing(true);
     setStatusMessage('Refreshing library...');
     try {
-      const result = await refreshLibrary(rootFolders, (progress) => setStatusMessage(progress));
+      const result = await refreshLibrary(rootFolders, ({ index, total, path }) => {
+        setRefreshFolder({ index, total, path });
+        setStatusMessage(`Scanning ${path.split(/[/\\]/).pop()} (${index}/${total})...`);
+      });
+      if (result.cancelled) {
+        setStatusMessage('Refresh cancelled.');
+        return;
+      }
       const totalFolders = result.serverFolders + result.clientFolders;
       const failed = result.failedFolders || 0;
+      const summary = {
+        finishedAt: Date.now(),
+        folders: totalFolders,
+        newFiles: result.newFiles,
+        failedFolders: failed,
+      };
+      saveLastRefresh(summary);
+      setLastRefresh(summary);
       const base = `Refreshed ${totalFolders} folder${totalFolders !== 1 ? 's' : ''}. Found ${result.newFiles} file${result.newFiles !== 1 ? 's' : ''}.`;
       setStatusMessage(failed > 0 ? `${base} ${failed} folder${failed !== 1 ? 's' : ''} failed to scan.` : base);
     } catch (err) {
       console.error('Failed to refresh library:', err);
       setStatusMessage('Refresh failed: ' + err.message);
+    } finally {
+      setIsRefreshing(false);
+      setRefreshFolder(null);
     }
   };
 
@@ -290,17 +320,29 @@ export default function Dashboard() {
       <div className="page-header">
         <div>
           <h1 className="page-title">Folders</h1>
-          <p className="page-subtitle">{totalMedia} items</p>
+          <p className="page-subtitle">
+            {totalMedia} items
+            {lastRefresh && (
+              <span
+                className="last-refresh"
+                title={`${new Date(lastRefresh.finishedAt).toLocaleString()} — scanned ${lastRefresh.folders} folder${lastRefresh.folders === 1 ? '' : 's'}, ${lastRefresh.newFiles} new file${lastRefresh.newFiles === 1 ? '' : 's'}${lastRefresh.failedFolders > 0 ? `, ${lastRefresh.failedFolders} folder${lastRefresh.failedFolders === 1 ? '' : 's'} failed` : ''}`}
+              >
+                {' · '}Last refreshed {formatRefreshAge(lastRefresh.finishedAt, now)}
+                {lastRefresh.newFiles > 0 && ` · ${lastRefresh.newFiles} new`}
+                {lastRefresh.failedFolders > 0 && ` · ${lastRefresh.failedFolders} failed`}
+              </span>
+            )}
+          </p>
         </div>
         <div className="page-actions">
           {totalMedia > 0 && (
-            <Button variant="ghost" size="sm" onClick={handleShuffle} disabled={isScanning || shuffling} icon={<Icon name="shuffle" className="icon-sm" />}>
+            <Button variant="ghost" size="sm" onClick={handleShuffle} disabled={shuffling} icon={<Icon name="shuffle" className="icon-sm" />}>
               <span className="sm-show">{shuffling ? 'Starting…' : 'Shuffle'}</span>
             </Button>
           )}
           {rootFolders.length > 0 && (
-            <Button variant="ghost" size="sm" onClick={handleRefresh} disabled={isScanning} title="Rescan folders for new files" icon={<Icon name="refresh" className="icon-sm" />}>
-              <span className="sm-show">Refresh</span>
+            <Button variant="ghost" size="sm" onClick={handleRefresh} disabled={isScanning || isRefreshing} title="Rescan folders for new files" icon={<Icon name="refresh" className="icon-sm" />}>
+              <span className="sm-show">{isRefreshing ? 'Refreshing…' : 'Refresh'}</span>
             </Button>
           )}
           {rootFolders.length > 0 && (
