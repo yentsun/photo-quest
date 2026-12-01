@@ -237,6 +237,10 @@ export default function Dashboard() {
         setRefreshFolder({ index, total, path });
         setStatusMessage(`Scanning ${path.split(/[/\\]/).pop()} (${index}/${total})...`);
       });
+      if (result.cancelled) {
+        setStatusMessage('Refresh cancelled.');
+        return;
+      }
       const totalFolders = result.serverFolders + result.clientFolders;
       const failed = result.failedFolders || 0;
       const summary = {

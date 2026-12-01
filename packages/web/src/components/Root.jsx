@@ -33,11 +33,11 @@ function RefreshToaster() {
   const { bump } = useRefresh();
   const { setIsScanning, isRefreshing, refreshFolder, statusMessage, abortRefresh } = useScan();
 
-  const updateScan = useCallback((scanId, patch) => {
-    setScans(prev => ({
-      ...prev,
-      [scanId]: { ...(prev[scanId] || {}), ...patch },
-    }));
+  const updateScan = useCallback((scanId, patch, create = true) => {
+    setScans(prev => {
+      if (!create && !prev[scanId]) return prev;
+      return { ...prev, [scanId]: { ...(prev[scanId] || {}), ...patch } };
+    });
   }, []);
 
   const removeScan = useCallback((scanId) => {
@@ -99,9 +99,11 @@ function RefreshToaster() {
           }
 
           if (data.type === 'scan_progress') {
+            /* A cancelled scan can emit one last progress event; never let it
+               resurrect a scan that import_cancelled already removed. */
             updateScan(data.scanId, data.phase === 'discovering'
               ? { phase: 'discovering', directories: data.directories, files: data.files }
-              : { phase: data.phase, processed: data.processed, total: data.total });
+              : { phase: data.phase, processed: data.processed, total: data.total }, false);
             return;
           }
 
@@ -119,7 +121,7 @@ function RefreshToaster() {
               phase: 'importing',
               processed: data.processed,
               total: data.total,
-            });
+            }, false);
             if (data.processed % 50 === 0) bump();
             return;
           }

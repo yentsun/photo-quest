@@ -52,6 +52,7 @@ export function useMediaActions() {
     let scannedFolders = 0;
     let newFiles = 0;
     let failedFolders = 0;
+    let cancelled = false;
 
     const folderPaths = [...new Set(folders.map(f => f.path).filter(Boolean))];
 
@@ -62,11 +63,12 @@ export function useMediaActions() {
 
     for (let i = 0; i < folderPaths.length; i++) {
       /* If the user pressed Stop, stop firing new folder scans immediately. */
-      if (abortRef.current) break;
+      if (abortRef.current) { cancelled = true; break; }
       const folderPath = folderPaths[i];
       try {
         onProgress?.({ index: i + 1, total: folderPaths.length, path: folderPath });
         const result = await scanMediaApi(folderPath);
+        if (result.cancelled) cancelled = true;
         newFiles += result.total || 0;
         scannedFolders++;
       } catch (err) {
@@ -84,7 +86,7 @@ export function useMediaActions() {
       .then(removed => { if (removed > 0) bump(); })
       .catch(() => {});
 
-    return { serverFolders: scannedFolders, clientFolders: 0, newFiles, failedFolders };
+    return { serverFolders: scannedFolders, clientFolders: 0, newFiles, failedFolders, cancelled };
   }, [bump, abortRef]);
 
   return { likeMedia, deleteMedia, addFolderWithPath, removeFolder, refreshLibrary };

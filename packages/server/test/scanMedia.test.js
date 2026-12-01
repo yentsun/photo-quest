@@ -465,6 +465,38 @@ test('scanMedia — broadcasts discovery and date-refresh progress', async (t) =
   }
 });
 
+test('scanMedia — stops the date refresh when the scan is cancelled', async (t) => {
+  const root = createFixtureTree();
+  const db = makeDb();
+  const { ctx } = makeContext(db);
+  const scan = scanMedia.bind(ctx);
+
+  try {
+    const first = await scan(root);
+    await drainQueue(db, first.scanId, ctx[1]);
+
+    /* Cancel as soon as the next scan record exists. */
+    const timer = setInterval(() => {
+      const row = db.prepare(
+        "SELECT id FROM scans WHERE status = 'discovering' ORDER BY id DESC LIMIT 1"
+      ).get();
+      if (!row) return;
+      db.prepare("UPDATE scans SET status = 'cancelled' WHERE id = ?").run(row.id);
+      clearInterval(timer);
+    }, 1);
+
+    const result = await scan(root);
+    clearInterval(timer);
+
+    t.assert.strictEqual(result.cancelled, true);
+    t.assert.strictEqual(getScan(db, result.scanId).status, SCAN_STATUS.CANCELLED);
+    t.assert.strictEqual(allQueueItems(db, result.scanId).length, 0);
+  } finally {
+    cleanup(root);
+    db.close();
+  }
+});
+
 /* ------------------------------------------------------------------ */
 /*  .ts stale-record cleanup tests                                     */
 /* ------------------------------------------------------------------ */

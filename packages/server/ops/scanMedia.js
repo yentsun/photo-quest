@@ -267,6 +267,7 @@ export default async function (dirPath) {
     'INSERT INTO scans (dir_path, total, status) VALUES (?, 0, ?)'
   ).run(dirPath, SCAN_STATUS.DISCOVERING);
   const scanId = scanResult.lastInsertRowid;
+  const scanStatusStmt = db.prepare('SELECT status FROM scans WHERE id = ?');
 
   const abortController = new AbortController();
   discoveryAborts.set(scanId, abortController);
@@ -361,6 +362,12 @@ export default async function (dirPath) {
     reportDates({ processed: 0, total: dateTotal }, true);
     let refreshed = 0;
     for (let i = 0; i < existingRows.length; i++) {
+      /* Cancelling marks the scan row, so a date refresh can stop within one
+         file instead of holding the request open until the whole folder ends. */
+      if (scanStatusStmt.get(scanId)?.status === SCAN_STATUS.CANCELLED) {
+        logger.info(`Scan ${scanId} cancelled during date refresh`);
+        return { scanId, total: 0, cancelled: true };
+      }
       const row = existingRows[i];
       try {
         const fileStat = await fsp.stat(row.path);
@@ -372,6 +379,11 @@ export default async function (dirPath) {
     }
     reportDates({ processed: dateTotal, total: dateTotal }, true);
     console.log(`[DBG][scan] REFRESH-DATES ${(performance.now() - tRefreshDates).toFixed(0)}ms rows=${existingRows.length} refreshed=${refreshed}`);
+  }
+
+  if (scanStatusStmt.get(scanId)?.status === SCAN_STATUS.CANCELLED) {
+    logger.info(`Scan ${scanId} cancelled before import`);
+    return { scanId, total: 0, cancelled: true };
   }
 
   /* Legacy hash reindexing and the file-health sweep are intentionally
