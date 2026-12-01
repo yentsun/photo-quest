@@ -16,7 +16,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { DatabaseSync as Database } from 'node:sqlite';
 import { CREATE_MEDIA_TABLE, CREATE_JOBS_TABLE, CREATE_SCANS_TABLE, CREATE_IMPORT_QUEUE_TABLE, CREATE_FOLDERS_TABLE, CREATE_FAILED_SNAPSHOT_TABLE, SCAN_STATUS, IMPORT_STATUS, MEDIA_STATUS, HASH_VERSION } from '@photo-quest/shared';
-import scanMedia, { processOneItem, resumeIncompleteScans, abortDiscoveryWalk } from '../ops/scanMedia.js';
+import scanMedia, { processOneItem, resumeIncompleteScans, abortDiscoveryWalk, failScan } from '../ops/scanMedia.js';
 import { addSseClient, removeSseClient } from '../src/sse.js';
 
 /* These tests drive the import queue synchronously via drainQueue(), so the
@@ -461,6 +461,31 @@ test('scanMedia — broadcasts discovery and date-refresh progress', async (t) =
   } finally {
     removeSseClient(client);
     cleanup(root);
+    db.close();
+  }
+});
+
+test('scanMedia — failScan marks the scan failed and notifies clients', async (t) => {
+  const db = makeDb();
+  const client = { chunks: [], write(data) { client.chunks.push(data); } };
+  const { lastInsertRowid } = db.prepare(
+    'INSERT INTO scans (dir_path, total, status) VALUES (?, 0, ?)'
+  ).run('D:\\broken', SCAN_STATUS.DISCOVERING);
+
+  addSseClient(client);
+  try {
+    failScan(db, lastInsertRowid, new Error('walk failed'));
+
+    t.assert.strictEqual(getScan(db, lastInsertRowid).status, SCAN_STATUS.FAILED);
+    const events = client.chunks.map(chunk =>
+      JSON.parse(chunk.replace(/^data: /, '').trim()));
+    t.assert.deepStrictEqual(events, [{
+      type: 'scan_failed',
+      scanId: Number(lastInsertRowid),
+      error: 'walk failed',
+    }]);
+  } finally {
+    removeSseClient(client);
     db.close();
   }
 });

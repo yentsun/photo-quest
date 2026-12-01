@@ -68,7 +68,10 @@ export function useMediaActions() {
       try {
         onProgress?.({ index: i + 1, total: folderPaths.length, path: folderPath });
         const result = await scanMediaApi(folderPath);
-        if (result.cancelled) cancelled = true;
+        if (result.cancelled) {
+          cancelled = true;
+          break;
+        }
         newFiles += result.total || 0;
         scannedFolders++;
       } catch (err) {

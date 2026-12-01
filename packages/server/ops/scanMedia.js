@@ -295,7 +295,12 @@ export default async function (dirPath) {
       logger.info(`discovery aborted: ${dirPath}`);
       return { scanId, total: 0, cancelled: true };
     }
-    db.prepare('UPDATE scans SET status = ? WHERE id = ?').run(SCAN_STATUS.FAILED, scanId);
+    /* A cancel can race the failed read; keep the cancelled status. */
+    if (scanStatusStmt.get(scanId)?.status === SCAN_STATUS.CANCELLED) {
+      logger.info(`discovery stopped for cancelled scan ${scanId}`);
+      return { scanId, total: 0, cancelled: true };
+    }
+    failScan(db, scanId, err);
     throw err;
   } finally {
     discoveryAborts.delete(scanId);
@@ -425,6 +430,15 @@ export default async function (dirPath) {
 
   console.log(`[DBG][scan] TOTAL ${(performance.now() - t0).toFixed(0)}ms new=${newFiles.length}`);
   return { scanId, total: newFiles.length };
+}
+
+/**
+ * Mark a scan failed and tell clients to stop tracking it. Without the event,
+ * a scan that fails after `scan_started` remains in the toaster forever.
+ */
+export function failScan(db, scanId, err) {
+  db.prepare('UPDATE scans SET status = ? WHERE id = ?').run(SCAN_STATUS.FAILED, scanId);
+  broadcastSse({ type: 'scan_failed', scanId, error: err?.message || String(err) });
 }
 
 /**

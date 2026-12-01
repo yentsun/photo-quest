@@ -85,8 +85,17 @@ export default function Dashboard() {
   const slideshow = useSlideshow();
   const { isScanning, isRefreshing, setIsRefreshing, setRefreshFolder, setStatusMessage } = useScan();
   const [lastRefresh, setLastRefresh] = useState(loadLastRefresh);
+  const [now, setNow] = useState(() => Date.now());
   const pendingShuffle = useRef(false);
   const [shuffling, setShuffling] = useState(false);
+
+  /* Keep the relative "Last refreshed …" label aging while the page is idle. */
+  useEffect(() => {
+    if (!lastRefresh) return undefined;
+    setNow(Date.now());
+    const id = setInterval(() => setNow(Date.now()), 60000);
+    return () => clearInterval(id);
+  }, [lastRefresh]);
 
   useEffect(() => { slideshow.stop(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -318,7 +327,7 @@ export default function Dashboard() {
                 className="last-refresh"
                 title={`${new Date(lastRefresh.finishedAt).toLocaleString()} — scanned ${lastRefresh.folders} folder${lastRefresh.folders === 1 ? '' : 's'}, ${lastRefresh.newFiles} new file${lastRefresh.newFiles === 1 ? '' : 's'}${lastRefresh.failedFolders > 0 ? `, ${lastRefresh.failedFolders} folder${lastRefresh.failedFolders === 1 ? '' : 's'} failed` : ''}`}
               >
-                {' · '}Last refreshed {formatRefreshAge(lastRefresh.finishedAt)}
+                {' · '}Last refreshed {formatRefreshAge(lastRefresh.finishedAt, now)}
                 {lastRefresh.newFiles > 0 && ` · ${lastRefresh.newFiles} new`}
                 {lastRefresh.failedFolders > 0 && ` · ${lastRefresh.failedFolders} failed`}
               </span>

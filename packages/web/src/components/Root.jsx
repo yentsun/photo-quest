@@ -40,7 +40,12 @@ function RefreshToaster() {
     });
   }, []);
 
+  /* Scan ids that already reached a terminal event. A stale /scans response
+     must not resurrect them; scan ids are never reused. */
+  const finishedScans = useRef(new Set());
+
   const removeScan = useCallback((scanId) => {
+    finishedScans.current.add(scanId);
     setScans(prev => {
       if (!prev[scanId]) return prev;
       const next = { ...prev };
@@ -49,21 +54,47 @@ function RefreshToaster() {
     });
   }, []);
 
+  /* Latest committed scans, used to tell which entries a reconnect snapshot
+     may safely remove. */
+  const scansRef = useRef(scans);
+  useEffect(() => { scansRef.current = scans; }, [scans]);
+
   const syncFromServer = useCallback(() => {
+    const knownAtStart = new Set(Object.keys(scansRef.current));
     fetch('/scans')
       .then(r => r.json())
       .then(list => {
-        const next = {};
+        const active = new Map();
         for (const scan of list) {
           if (scan.status !== 'discovering' && scan.status !== 'importing') continue;
-          next[scan.id] = {
-            phase: scan.status === 'importing' ? 'importing' : 'discovering',
-            dirPath: scan.dir_path,
-            processed: scan.processed,
-            total: scan.total,
-          };
+          active.set(scan.id, scan);
         }
-        setScans(next);
+        setScans(prev => {
+          const next = { ...prev };
+          for (const [id, scan] of active) {
+            if (finishedScans.current.has(id)) continue;
+            const current = next[id];
+            const importing = scan.status === 'importing';
+            let phase = 'discovering';
+            if (importing) phase = 'importing';
+            else if (current?.phase === 'importing' || current?.phase === 'refreshing_dates') {
+              phase = current.phase;
+            }
+            next[id] = {
+              ...(current || {}),
+              dirPath: scan.dir_path,
+              phase,
+              ...(importing ? { processed: scan.processed, total: scan.total } : {}),
+            };
+          }
+          /* Drop scans known before this snapshot that are no longer active.
+             A scan started while the request was in flight is not in
+             knownAtStart, so its scan_started event is not overwritten. */
+          for (const id of knownAtStart) {
+            if (!active.has(Number(id))) delete next[id];
+          }
+          return next;
+        });
       })
       .catch(() => {});
   }, []);
@@ -73,6 +104,17 @@ function RefreshToaster() {
   useEffect(() => {
     setIsScanning(activeCount > 0);
   }, [activeCount, setIsScanning]);
+
+  /* Highest overall percentage reached by the current Refresh. Held while the
+     refresh's imports finish so the single bar never falls back to import
+     progress. */
+  const refreshPeak = useRef(0);
+  const wasRefreshing = useRef(false);
+  useEffect(() => {
+    if (isRefreshing && !wasRefreshing.current) refreshPeak.current = 0;
+    if (!isRefreshing && activeCount === 0) refreshPeak.current = 0;
+    wasRefreshing.current = isRefreshing;
+  }, [isRefreshing, activeCount]);
 
   useEffect(() => {
     let es = null;
@@ -89,6 +131,7 @@ function RefreshToaster() {
           const data = JSON.parse(event.data);
 
           if (data.type === 'scan_started') {
+            finishedScans.current.delete(data.scanId);
             updateScan(data.scanId, {
               phase: 'discovering',
               dirPath: data.dirPath,
@@ -126,7 +169,8 @@ function RefreshToaster() {
             return;
           }
 
-          if (data.type === 'import_complete' || data.type === 'import_cancelled') {
+          if (data.type === 'import_complete' || data.type === 'import_cancelled'
+              || data.type === 'scan_failed') {
             removeScan(data.scanId);
             setTimeout(bump, 500);
             return;
@@ -180,6 +224,14 @@ function RefreshToaster() {
   const importing = activeScans.filter(s => s.phase === 'importing');
   const showScanPanel = activeScans.length > 0 || isRefreshing;
 
+  /* Safety net: reconcile with the server while a scan is visible so a missed
+     terminal event (failed scan, dropped SSE) cannot leave a phantom panel. */
+  useEffect(() => {
+    if (!showScanPanel) return undefined;
+    const id = setInterval(syncFromServer, 5000);
+    return () => clearInterval(id);
+  }, [showScanPanel, syncFromServer]);
+
   const folderName = (p) => (p ? p.split(/[/\\]/).filter(Boolean).pop() : 'folder');
 
   const datesDone = refreshingDates.reduce((n, s) => n + (s.processed || 0), 0);
@@ -220,9 +272,19 @@ function RefreshToaster() {
       const inFolder = datesTotal > 0 ? datesDone / datesTotal : 0;
       pct = ((refreshFolder.index - 1 + inFolder) / refreshFolder.total) * 100;
       indeterminate = datesTotal === 0;
+      pct = Math.min(pct, 99);
+      refreshPeak.current = wasRefreshing.current
+        ? Math.max(refreshPeak.current, pct)
+        : pct;
     } else {
       indeterminate = true;
     }
+  } else if (importing.length > 0 && !discovering.length && !refreshingDates.length
+      && refreshPeak.current > 0) {
+    /* The loop has queued its last folder; hold the overall bar while its
+       imports finish instead of falling back to import progress. */
+    pct = Math.min(refreshPeak.current, 99);
+    indeterminate = false;
   }
 
   return (
