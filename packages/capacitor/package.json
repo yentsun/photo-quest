@@ -1,6 +1,6 @@
 {
   "name": "@photo-quest/capacitor",
-  "version": "0.12.0",
+  "version": "0.26.0",
   "private": true,
   "type": "module",
   "description": "Native iOS/Android wrapper for the Photo Quest web app, using Capacitor.",

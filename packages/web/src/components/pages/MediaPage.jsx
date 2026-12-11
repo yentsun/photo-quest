@@ -4,17 +4,23 @@ import { useMediaActions } from '../../hooks/useMedia.js';
 import { useRefresh } from '../../contexts/RefreshContext.jsx';
 import { useSlideshow } from '../../contexts/SlideshowContext.jsx';
 import GlobalContext from '../../globalContext.js';
-import { actions, MEDIA_TYPE, MEDIA_STATUS } from '@photo-quest/shared';
-import { ImageViewer, MediaPlayer, LikeButton, DuplicateThumb } from '../media/index.js';
+import { actions, MEDIA_TYPE, MEDIA_STATUS, EFFECT_TYPE, EFFECT_TYPE_OPTIONS, effectCount } from '@photo-quest/shared';
+import { ImageViewer, MediaPlayer, LikeButton, DuplicateThumb, DoodleOverlay } from '../media/index.js';
 import { EmptyState } from '../layout/index.js';
-import { Button, Icon, IconButton, Loader, Modal, ProgressBar } from '../ui/index.js';
-import { getMediaUrl, getImageUrl, downloadMedia, fetchMediaById, fetchMedia, fetchTags, fetchFolders, likeMedia as likeMediaApi, renameMedia, updateMediaTags, setFolderThumbnail, setVideoThumbnail, getLastMediaItem, getLastFolders, fetchMediaDuplicates, mergeDuplicates as mergeDuplicatesApi, repairFailed } from '../../utils/api.js';
+import { Button, Icon, IconButton, Loader, Modal, ProgressBar, Select, Input } from '../ui/index.js';
+import { getMediaUrl, getImageUrl, downloadMedia, fetchMediaById, fetchMedia, fetchTags, fetchFolders, likeMedia as likeMediaApi, resetMediaLikes, renameMedia, updateMediaTags, updateMediaEffect, setFolderThumbnail, setVideoThumbnail, getLastMediaItem, cacheMediaItem, getLastFolders, fetchMediaDuplicates, mergeDuplicates as mergeDuplicatesApi, repairFailed } from '../../utils/api.js';
 import { useJobProgress } from '../../contexts/JobProgressContext.jsx';
 import { idbGetMediaById, idbGetMedia } from '../../services/idb.js';
 import { getPageCache } from '../../utils/pageCache.js';
 import { resolveApiUrl } from '../../config/apiBase.js';
+import { isVideoControlPress } from '../../utils/mediaMagnifier.js';
+import { readSavedSpeed, nextSpeed, saveSpeed } from '../../utils/playbackSpeed.js';
+import useMediaMagnifier from '../../hooks/useMediaMagnifier.js';
 
 const FETCH_LIMIT = 10000;
+
+/** Starting point when a photo has no effect yet. */
+const DEFAULT_EFFECT = { type: EFFECT_TYPE.RAYS, center: { x: 0.5, y: 0.5 }, radius: 0.15, count: effectCount(EFFECT_TYPE.RAYS).default };
 
 function byName(a, b) {
   return a.title.localeCompare(b.title, undefined, { numeric: true, sensitivity: 'base' });
@@ -47,6 +53,14 @@ function safeTags(tags) {
   return [];
 }
 
+/** Flatten the timeline page cache into the same day order the page shows. */
+function timelineItemsFromCache() {
+  const data = getPageCache('timeline')?.data;
+  if (!data?.days) return [];
+  const visibleDays = data.days.slice(0, data.visibleDayCount ?? data.days.length);
+  return visibleDays.flatMap(day => data.dayItems?.[day.key] ?? []);
+}
+
 export default function MediaPage() {
   const { id } = useParams();
   const navigate = useNavigate();
@@ -74,7 +88,10 @@ export default function MediaPage() {
   const [suggestionIndex, setSuggestionIndex] = useState(-1);
   const tagInputRef = useRef(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [speed, setSpeed] = useState(readSavedSpeed);
   const [showMore, setShowMore] = useState(false);
+  const [editingEffect, setEditingEffect] = useState(false);
+  const [effectDraft, setEffectDraft] = useState(null);
   const [showDelete, setShowDelete] = useState(false);
   const [duplicates, setDuplicates] = useState({ ids: [], count: 0, items: [] });
   const [showMerge, setShowMerge] = useState(false);
@@ -82,13 +99,21 @@ export default function MediaPage() {
   const mediaViewportRef = useRef(null);
   const touchStartX = useRef(null);
   const touchStartY = useRef(null);
-  const touchStartOnControl = useRef(false);
   /* Folder chains for slideshow items, which come from a list endpoint that
      does not embed `folder_chain`. Keyed by folder path so each folder is
      fetched at most once per session. */
   const folderChainCacheRef = useRef(new Map());
 
   const inSlideshow = slideshow.active;
+
+  /* Slideshow snapshots and folder sibling lists are both taken separately from
+     the item on screen, so likes/tags/effect edits never update them. Merge the
+     latest cached version over such a snapshot so navigating away and back does
+     not revert those edits. */
+  function withCachedEdits(base) {
+    const cached = base ? getLastMediaItem(base.id) : null;
+    return base && cached ? { ...base, ...cached } : base;
+  }
 
   const [item, setItem] = useState(() => {
     if (inSlideshow) return slideshow.current;
@@ -106,8 +131,15 @@ export default function MediaPage() {
         ?? getPageCache(`folder:${f.id}:filename`)?.data?.directMedia
         ?? [];
   });
+  const likedType = location.state?.likedType || 'all';
+  const likedTypeParam = likedType === 'all' ? undefined : likedType;
   const [likedNavList, setLikedNavList] = useState(() =>
-    navContext === 'liked' ? (getPageCache('liked')?.data?.likedMedia ?? []) : []
+    navContext === 'liked'
+      ? (getPageCache(`liked:${likedType}`)?.data?.likedMedia ?? [])
+      : []
+  );
+  const [timelineNavList, setTimelineNavList] = useState(() =>
+    navContext === 'timeline' ? timelineItemsFromCache() : []
   );
   const [folders, setFolders] = useState(() => getLastFolders() || []);
   const [folder, setFolder] = useState(() => {
@@ -122,7 +154,7 @@ export default function MediaPage() {
 
   useEffect(() => {
     if (!inSlideshow) return;
-    const currentItem = slideshow.current;
+    const currentItem = withCachedEdits(slideshow.current);
     setItem(currentItem);
     setLoading(false);
     if (currentItem?.folder_chain) {
@@ -214,11 +246,11 @@ export default function MediaPage() {
   useEffect(() => {
     if (inSlideshow || navContext !== 'liked') return;
     let cancelled = false;
-    fetchMedia({ liked: true, limit: FETCH_LIMIT })
+    fetchMedia({ liked: true, type: likedTypeParam, limit: FETCH_LIMIT })
       .then(({ items }) => { if (!cancelled) setLikedNavList(items); })
       .catch(err => console.error('Failed to load liked nav list:', err));
     return () => { cancelled = true; };
-  }, [inSlideshow, navContext]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [inSlideshow, navContext, likedType]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /* Surface a merge action only when the item on screen shares its content hash
      with other visible copies. Runs during a slideshow too (Shuffle is a
@@ -247,8 +279,22 @@ export default function MediaPage() {
     return () => clearInterval(interval);
   }, [id, item?.status]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const isLikedNav = navContext === 'liked' && !inSlideshow;
-  const navItems = inSlideshow ? slideshow.items : isLikedNav ? likedNavList : folderMedia;
+  /* One source of truth for the list the viewer walks: slideshow, liked and
+     timeline sessions have their own sequence, anything else walks the folder
+     siblings. Deletion and the back target read the same value so they can
+     never continue a different order than the viewer navigates. */
+  const navSource = inSlideshow ? 'slideshow'
+    : navContext === 'liked' ? 'liked'
+    : navContext === 'timeline' ? 'timeline'
+    : 'folder';
+  const navItems = navSource === 'slideshow' ? slideshow.items
+    : navSource === 'liked' ? likedNavList
+    : navSource === 'timeline' ? timelineNavList
+    : folderMedia;
+  /* Where the viewer returns when there is no neighbour to follow. */
+  const navHome = navSource === 'timeline' ? '/timeline'
+    : navSource === 'liked' ? '/liked'
+    : folder ? `/folder/${folder.id}` : '/dashboard';
   /* In a slideshow the index is authoritative slideshow state — after a reload
      the URL may briefly point at a stale id, so deriving it from the URL would
      flash a wrong counter/nav state before the URL is corrected. */
@@ -345,14 +391,14 @@ export default function MediaPage() {
     if (!hasFolderPrev) return;
     const siblings = await ensureFolderSiblings();
     const idx = siblings.findIndex(m => m.id === Number(id));
-    if (idx > 0) { setItem(siblings[idx - 1]); navigate(`/media/${siblings[idx - 1].id}`, { replace: true, state: location.state }); }
+    if (idx > 0) { setItem(withCachedEdits(siblings[idx - 1])); navigate(`/media/${siblings[idx - 1].id}`, { replace: true, state: location.state }); }
   }, [hasFolderPrev, ensureFolderSiblings, id, navigate, location.state]);
 
   const goFolderNext = useCallback(async () => {
     if (!hasFolderNext) return;
     const siblings = await ensureFolderSiblings();
     const idx = siblings.findIndex(m => m.id === Number(id));
-    if (idx >= 0 && idx < siblings.length - 1) { setItem(siblings[idx + 1]); navigate(`/media/${siblings[idx + 1].id}`, { replace: true, state: location.state }); }
+    if (idx >= 0 && idx < siblings.length - 1) { setItem(withCachedEdits(siblings[idx + 1])); navigate(`/media/${siblings[idx + 1].id}`, { replace: true, state: location.state }); }
   }, [hasFolderNext, ensureFolderSiblings, id, navigate, location.state]);
 
   const toggleFullscreen = useCallback(() => {
@@ -364,12 +410,19 @@ export default function MediaPage() {
   const handleLike = useCallback(async () => {
     if (!item) return;
     const mediaId = item.id;
-    /* Optimistic: bump immediately (functional so rapid presses each add one).
-       The requests themselves are coalesced into one by the like debounce. */
-    setItem(prev => (prev ? { ...prev, likes: (prev.likes || 0) + 1 } : prev));
+    /* Optimistic: bump immediately (functional so rapid presses each add one)
+       and mirror it into the session cache, so navigation reconciliation
+       (slideshow or folder up/down) sees the new count even before the
+       debounced request is flushed. */
+    setItem(prev => {
+      if (!prev) return prev;
+      const next = { ...prev, likes: (prev.likes || 0) + 1 };
+      cacheMediaItem(next);
+      return next;
+    });
     try {
       const { item: updated, likedCount } = await likeMediaApi(mediaId);
-      if (updated) setItem(prev => (prev && prev.id === mediaId ? { ...prev, ...updated } : prev));
+      if (updated) setItem(prev => (prev && prev.id === mediaId ? cacheMediaItem({ ...prev, ...updated }) : prev));
       /* Update the sidebar liked count directly from the response. */
       if (likedCount != null) setLikedCount(likedCount);
     } catch (err) {
@@ -377,17 +430,132 @@ export default function MediaPage() {
       /* Re-sync with the server (the likes were not applied). */
       try {
         const fresh = await fetchMediaById(mediaId, { skipCache: true });
-        if (fresh) setItem(prev => (prev && prev.id === mediaId ? fresh : prev));
+        if (fresh) setItem(prev => (prev && prev.id === mediaId ? cacheMediaItem(fresh) : prev));
       } catch { /* ignore */ }
     }
   }, [item?.id, setLikedCount]);
 
+  const handleResetLikes = useCallback(async () => {
+    if (!item || !(item.likes > 0)) return;
+    const targetId = item.id;
+    const previous = item.likes || 0;
+    setItem(prev => (prev?.id === targetId ? { ...prev, likes: 0 } : prev));
+    try {
+      const { item: updated, likedCount } = await resetMediaLikes(targetId);
+      if (updated) setItem(prev => (prev?.id === targetId ? { ...prev, ...updated } : prev));
+      if (likedCount != null) setLikedCount(likedCount);
+      dispatch({ type: actions.TOAST_SHOWN, message: 'Likes reset to 0', toastType: 'success' });
+    } catch (err) {
+      console.error('Failed to reset likes:', err);
+      setItem(prev => (prev?.id === targetId ? { ...prev, likes: previous } : prev));
+      dispatch({ type: actions.TOAST_SHOWN, message: 'Could not reset likes', toastType: 'error' });
+    }
+  }, [item, setLikedCount, dispatch]);
+
+  const cancelTouchGesture = useCallback(() => {
+    touchStartX.current = null;
+    touchStartY.current = null;
+  }, []);
+
+  const mediaElRef = useRef(null);
+  const mediaUrl = item ? getMediaUrl(item) : null;
+  const magnifier = useMediaMagnifier({ mediaRef: mediaElRef, containerRef: mediaViewportRef, src: mediaUrl });
+  const toggleMagnifier = useCallback(() => {
+    cancelTouchGesture();
+    magnifier.toggle();
+  }, [cancelTouchGesture, magnifier.toggle]);
+
+  const startEffectEdit = useCallback(() => {
+    if (!item || item.type !== MEDIA_TYPE.IMAGE) return;
+    cancelTouchGesture();
+    if (magnifier.active) magnifier.toggle();
+    const existing = item.effect_config;
+    setEffectDraft(existing
+      ? { ...existing, center: { ...existing.center }, count: existing.count ?? effectCount(existing.type).default }
+      : { ...DEFAULT_EFFECT, center: { ...DEFAULT_EFFECT.center } });
+    setEditingEffect(true);
+  }, [item, cancelTouchGesture, magnifier]);
+
+  const cancelEffectEdit = useCallback(() => {
+    setEditingEffect(false);
+    setEffectDraft(null);
+  }, []);
+
+  const changeEffectType = useCallback((type) => {
+    setEffectDraft(prev => {
+      if (!prev) return prev;
+      const { default: def, min, max } = effectCount(type);
+      const requested = Number(prev.count);
+      const count = Number.isFinite(requested) ? Math.min(max, Math.max(min, Math.round(requested))) : def;
+      return { ...prev, type, count };
+    });
+  }, []);
+
+  const changeEffectCount = useCallback((value) => {
+    setEffectDraft(prev => {
+      if (!prev) return prev;
+      const { min, max } = effectCount(prev.type);
+      const requested = Math.round(Number(value));
+      if (!Number.isFinite(requested)) return { ...prev, count: min };
+      return { ...prev, count: Math.min(max, Math.max(min, requested)) };
+    });
+  }, []);
+
+  const saveEffect = useCallback(async () => {
+    if (!item || !effectDraft) return;
+    const targetId = item.id;
+    const previous = item.effect_config ?? null;
+    setItem(prev => (prev?.id === targetId ? { ...prev, effect_config: effectDraft } : prev));
+    setEditingEffect(false);
+    setEffectDraft(null);
+    try {
+      const updated = await updateMediaEffect(targetId, effectDraft);
+      setItem(prev => (prev?.id === targetId ? { ...prev, ...updated } : prev));
+      dispatch({ type: actions.TOAST_SHOWN, message: 'Doodle effect saved', toastType: 'success' });
+    } catch (err) {
+      console.error('Failed to save effect:', err);
+      setItem(prev => (prev?.id === targetId ? { ...prev, effect_config: previous } : prev));
+      dispatch({ type: actions.TOAST_SHOWN, message: 'Could not save effect', toastType: 'error' });
+    }
+  }, [item, effectDraft, dispatch]);
+
+  const removeEffect = useCallback(async () => {
+    if (!item) return;
+    const targetId = item.id;
+    const previous = item.effect_config ?? null;
+    setItem(prev => (prev?.id === targetId ? { ...prev, effect_config: null } : prev));
+    setEditingEffect(false);
+    setEffectDraft(null);
+    try {
+      const updated = await updateMediaEffect(targetId, null);
+      setItem(prev => (prev?.id === targetId ? { ...prev, ...updated } : prev));
+      dispatch({ type: actions.TOAST_SHOWN, message: 'Doodle effect removed', toastType: 'success' });
+    } catch (err) {
+      console.error('Failed to remove effect:', err);
+      setItem(prev => (prev?.id === targetId ? { ...prev, effect_config: previous } : prev));
+      dispatch({ type: actions.TOAST_SHOWN, message: 'Could not remove effect', toastType: 'error' });
+    }
+  }, [item, dispatch]);
+
+  const cycleSpeed = useCallback(() => {
+    setSpeed(prev => {
+      const next = nextSpeed(prev);
+      saveSpeed(next);
+      return next;
+    });
+  }, []);
+
+  /* Element fullscreen is unavailable on iPhone Safari, so hide the control. */
+  const canFullscreen = typeof document !== 'undefined' && !!document.fullscreenEnabled;
+
   const handleTouchStart = useCallback((e) => {
-    if (e.touches.length !== 1) return;
+    cancelTouchGesture();
+    if (editingEffect) return;
+    if (e.touches.length !== 1 || e.target.closest('button, input, a')) return;
+    if (e.target.tagName === 'VIDEO' && isVideoControlPress(e.target.getBoundingClientRect(), e.touches[0].clientY)) return;
     touchStartX.current = e.touches[0].clientX;
     touchStartY.current = e.touches[0].clientY;
-    touchStartOnControl.current = !!e.target.closest('button');
-  }, []);
+  }, [cancelTouchGesture, editingEffect]);
 
   const showMobileNavPanel = useCallback(() => {
     setShowMobileNav(true);
@@ -396,17 +564,18 @@ export default function MediaPage() {
   }, []);
 
   const handleTouchEnd = useCallback((e) => {
-    if (e.changedTouches.length !== 1 || touchStartX.current === null) return;
+    if (editingEffect) { cancelTouchGesture(); return; }
+    if (e.changedTouches.length !== 1 || touchStartX.current === null) { cancelTouchGesture(); return; }
     const dx = e.changedTouches[0].clientX - touchStartX.current;
     const dy = e.changedTouches[0].clientY - touchStartY.current;
-    touchStartX.current = null;
-    touchStartY.current = null;
-    touchStartOnControl.current = false;
+    cancelTouchGesture();
     const dist = Math.sqrt(dx * dx + dy * dy);
     if (dist < 10) { showMobileNavPanel(); return; }
-    if (Math.abs(dx) < 50) return;
+    /* While magnified the same drag pans the picture, never navigates. */
+    if (magnifier.active) return;
+    if (Math.abs(dx) < 50 || Math.abs(dx) <= Math.abs(dy)) return;
     if (dx < 0) goNext(); else goPrev();
-  }, [goNext, goPrev, showMobileNavPanel]);
+  }, [goNext, goPrev, showMobileNavPanel, cancelTouchGesture, magnifier.active, editingEffect]);
 
   const handleSetFolderThumbnail = useCallback(async (time = null) => {
     if (!item || !folder) return;
@@ -439,21 +608,19 @@ export default function MediaPage() {
     setShowDelete(false);
     const deletedId = item.id;
 
-    /* Up/down navigation happens within the folder sibling list, even in a
-       slideshow. Pick the next item from the same source we are navigating
-       through, so deletion continues the sequence instead of jumping to a
-       different order (or to the deleted item). */
+    /* Deletion continues the list the viewer navigates: slideshow and folder
+       sessions walk the folder sibling list, while liked and timeline sessions
+       walk their own sequence. Both decisions read `navSource`, so a new nav
+       context cannot delete into a different order. */
     const folderIdx = folderMedia.findIndex(m => m.id === deletedId);
     const folderNext = folderIdx >= 0
       ? (folderMedia[folderIdx + 1] ?? folderMedia[folderIdx - 1])
       : null;
-    const slideshowNext = navItems[currentIndex + 1] ?? navItems[currentIndex - 1];
-    /* In a liked nav session the sequence is the liked list itself; otherwise
-       follow the folder sequence, falling back to the slideshow when the
-       deleted item was the sole folder sibling. */
-    const nextItem = isLikedNav
-      ? slideshowNext
-      : folderIdx >= 0 ? (folderNext ?? slideshowNext) : slideshowNext;
+    const sequenceNext = navItems[currentIndex + 1] ?? navItems[currentIndex - 1];
+    const followsNavigatedList = navSource !== 'folder' && navSource !== 'slideshow';
+    const nextItem = followsNavigatedList
+      ? sequenceNext
+      : folderIdx >= 0 ? (folderNext ?? sequenceNext) : sequenceNext;
 
     if (nextItem) {
       /* In a slideshow the route change alone does not update the displayed
@@ -463,14 +630,15 @@ export default function MediaPage() {
       if (inSlideshow) setItem(nextItem);
       navigate(`/media/${nextItem.id}`, { replace: true, state: location.state });
     } else {
-      navigate(isLikedNav ? '/liked' : (folder ? `/folder/${folder.id}` : '/dashboard'), { replace: true });
+      navigate(navHome, { replace: true });
     }
 
     /* Drop the deleted item from both the slideshow and the folder sibling
        list so subsequent up/down navigation doesn't target a dead id. */
     if (inSlideshow) removeSlideshowItem(deletedId);
     setFolderMedia(list => list.filter(m => m.id !== deletedId));
-    if (isLikedNav) setLikedNavList(list => list.filter(m => m.id !== deletedId));
+    if (navSource === 'liked') setLikedNavList(list => list.filter(m => m.id !== deletedId));
+    if (navSource === 'timeline') setTimelineNavList(list => list.filter(m => m.id !== deletedId));
 
     try {
       await deleteMedia(deletedId);
@@ -480,7 +648,7 @@ export default function MediaPage() {
       console.error('Failed to delete media:', err);
       dispatch({ type: actions.TOAST_SHOWN, message: 'Could not delete media', toastType: 'error' });
     }
-  }, [item, navItems, currentIndex, folderMedia, navigate, folder, inSlideshow, removeSlideshowItem, deleteMedia, bump, isLikedNav]);
+  }, [item, navItems, navSource, navHome, currentIndex, folderMedia, navigate, inSlideshow, removeSlideshowItem, deleteMedia, bump]);
 
   /* Merge this item's duplicate copies into it. The item on screen is passed as
      `keepId` so the current variant wins the purge; likes and tags are combined
@@ -499,6 +667,7 @@ export default function MediaPage() {
       if (removed.size > 0) {
         setFolderMedia(list => list.filter(m => !removed.has(m.id)));
         setLikedNavList(list => list.filter(m => !removed.has(m.id)));
+        setTimelineNavList(list => list.filter(m => !removed.has(m.id)));
       }
       if (master) {
         if (master.id !== item.id) {
@@ -515,7 +684,19 @@ export default function MediaPage() {
       dispatch({ type: actions.TOAST_SHOWN, message: `Merged ${result.merged} duplicate${result.merged === 1 ? '' : 's'}`, toastType: 'success' });
     } catch (err) {
       console.error('Failed to merge duplicates:', err);
-      dispatch({ type: actions.TOAST_SHOWN, message: 'Could not merge duplicates', toastType: 'error' });
+      /* The group can be built from a stale stored hash (the file was replaced
+         after it was scanned). Refetch so the now-invalid merge action
+         disappears, and report the stale case distinctly. */
+      try {
+        const fresh = await fetchMediaDuplicates(item.id);
+        setDuplicates({ ids: fresh.ids ?? [], count: fresh.count ?? 0, items: fresh.items ?? [] });
+      } catch { /* keep the current duplicate state */ }
+      const stale = err?.code === 'STALE_DUPLICATES';
+      dispatch({
+        type: actions.TOAST_SHOWN,
+        message: stale ? 'No longer duplicates — refreshed' : 'Could not merge duplicates',
+        toastType: stale ? 'info' : 'error',
+      });
     }
   }, [item, duplicates, bump, dispatch, navigate, location.state, inSlideshow, removeSlideshowItem]);
 
@@ -555,7 +736,7 @@ export default function MediaPage() {
   const handleRetranscode = useCallback(() => runRepair(true), [runRepair]);
 
   /* A new item gets a fresh playback state. */
-  useEffect(() => { setPlaybackError(false); }, [id]);
+  useEffect(() => { setPlaybackError(false); setEditingEffect(false); setEffectDraft(null); }, [id]);
 
   useEffect(() => {
     const onFsChange = () => setIsFullscreen(!!document.fullscreenElement);
@@ -633,9 +814,17 @@ export default function MediaPage() {
     setAddingTag(false); setTagDraft(''); setSuggestionIndex(-1); applyTag(trimmed);
   }, [tagDraft, applyTag]);
 
+  /* Only offer merging when the loaded duplicate group actually contains the
+     item on screen, so a stale group from a previous item never leaks in. */
+  const canMerge = duplicates.count > 1 && duplicates.ids.includes(item?.id);
+
   useEffect(() => {
     const handleKeyDown = (e) => {
       if (e.target.tagName === 'INPUT') return;
+      if (editingEffect) {
+        if (e.key === 'Escape') { e.preventDefault(); cancelEffectEdit(); }
+        return;
+      }
       if (showDelete || showMerge) return; /* modals capture their own keys */
       if (e.key === 'ArrowLeft') goPrev();
       if (e.key === 'ArrowRight') goNext();
@@ -647,21 +836,11 @@ export default function MediaPage() {
       if (e.key === 'f') toggleFullscreen();
       if (e.key === 'Delete') setShowDelete(true);
       if (e.key === 't' || e.key === 'T') setAddingTag(true);
+      if ((e.key === 'm' || e.key === 'M') && canMerge) setShowMerge(true);
     };
     document.addEventListener('keydown', handleKeyDown);
     return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [goPrev, goNext, goFolderPrev, goFolderNext, handleLike, toggleFullscreen, setShowDelete, showDelete, showMerge]);
-
-  /* Delete confirmation modal: Enter confirms, Escape closes. Escape already
-     works via the shared Modal component; wire Enter here. */
-  useEffect(() => {
-    if (!showDelete) return;
-    const handleDeleteKey = (e) => {
-      if (e.key === 'Enter') { e.preventDefault(); handleDelete(); }
-    };
-    document.addEventListener('keydown', handleDeleteKey);
-    return () => document.removeEventListener('keydown', handleDeleteKey);
-  }, [showDelete, handleDelete]);
+  }, [goPrev, goNext, goFolderPrev, goFolderNext, handleLike, toggleFullscreen, setShowDelete, showDelete, showMerge, editingEffect, cancelEffectEdit, canMerge]);
 
   useEffect(() => {
     if (!showInfo || !item) return;
@@ -696,10 +875,9 @@ export default function MediaPage() {
     return chain;
   }, [item?.folder_chain, item?.folder, folders]);
 
-  const backTarget = isLikedNav ? '/liked' : (folder ? `/folder/${folder.id}` : '/dashboard');
   const goBack = useCallback(() => {
-    navigate(backTarget);
-  }, [navigate, backTarget]);
+    navigate(navHome);
+  }, [navigate, navHome]);
 
   if (loading && !item) return <div className="page-loader"><Loader message={loadingMessage} /></div>;
 
@@ -709,16 +887,12 @@ export default function MediaPage() {
         icon={<Icon name="image" className="icon-2xl" />}
         title="Media not found"
         description="This media item doesn't exist."
-        action={{ label: 'Go to Library', onClick: () => navigate('/dashboard') }}
+        action={{ label: 'Go to Folders', onClick: () => navigate('/dashboard') }}
       />
     );
   }
 
   const isImage = item.type === MEDIA_TYPE.IMAGE;
-  const mediaUrl = getMediaUrl(item);
-  /* Only offer merging when the loaded duplicate group actually contains the
-     item on screen, so a stale group from a previous item never leaks in. */
-  const canMerge = duplicates.count > 1 && duplicates.ids.includes(item.id);
 
   /* Overflow actions (Download + "Use as...") shared by the desktop action bar
      and the mobile kebab menu so the two never drift apart. `onAction`
@@ -748,7 +922,9 @@ export default function MediaPage() {
             onClick={goBack}
           />
           <nav className="breadcrumb-nav">
-            <Button variant="text" onClick={() => navigate('/dashboard')}>Library</Button>
+            <Button variant="text" onClick={() => navigate(navSource === 'timeline' ? '/timeline' : '/dashboard')}>
+              {navSource === 'timeline' ? 'Timeline' : 'Folders'}
+            </Button>
             {breadcrumbs.map((crumb) => {
               const name = crumb.path.split(/[/\\]/).filter(Boolean).pop();
               return (
@@ -767,9 +943,19 @@ export default function MediaPage() {
         ref={mediaViewportRef}
         onTouchStart={handleTouchStart}
         onTouchEnd={handleTouchEnd}
+        onTouchCancel={cancelTouchGesture}
       >
         {isImage ? (
-          <ImageViewer src={mediaUrl} alt={item.title} />
+          <ImageViewer
+            src={mediaUrl}
+            alt={item.title}
+            mediaRef={mediaElRef}
+            mediaProps={magnifier.mediaProps}
+            /* A mouse click on the photo zooms it in, matching the zoom-in
+               cursor. While magnified the same drag pans, so the click handler
+               is off and the toolbar button (or Escape) exits. */
+            onClick={magnifier.active || editingEffect ? undefined : magnifier.onMediaClick}
+          />
         ) : item.status === MEDIA_STATUS.ERROR ? (
           <div className="media-error">
             <p className="media-error-msg">Processing failed</p>
@@ -819,7 +1005,46 @@ export default function MediaPage() {
             })()}
           </div>
         ) : (
-          <MediaPlayer ref={playerRef} src={mediaUrl} title={item.title} onError={() => setPlaybackError(true)} />
+          <MediaPlayer ref={playerRef} src={mediaUrl} title={item.title} speed={speed} mediaRef={mediaElRef} mediaProps={magnifier.mediaProps} magnifierActive={magnifier.active} onError={() => setPlaybackError(true)} />
+        )}
+
+        {isImage && (
+          <DoodleOverlay
+            key={item.id}
+            mediaRef={mediaElRef}
+            containerRef={mediaViewportRef}
+            config={editingEffect ? effectDraft : item.effect_config}
+            editing={editingEffect}
+            transform={magnifier.mediaProps.style}
+            onChange={setEffectDraft}
+          />
+        )}
+
+        {editingEffect && (
+          <div className="doodle-editor-bar">
+            <Select
+              className="doodle-editor-type"
+              value={effectDraft?.type || EFFECT_TYPE.RAYS}
+              onChange={e => changeEffectType(e.target.value)}
+              options={EFFECT_TYPE_OPTIONS}
+            />
+            <Input
+              className="doodle-editor-count"
+              type="number"
+              aria-label="Number of elements"
+              title="Number of elements"
+              min={effectCount(effectDraft?.type || EFFECT_TYPE.RAYS).min}
+              max={effectCount(effectDraft?.type || EFFECT_TYPE.RAYS).max}
+              value={effectDraft?.count ?? ''}
+              onChange={e => changeEffectCount(e.target.value)}
+            />
+            <span className="doodle-editor-hint">Drag the circle to move it, drag the handle to resize.</span>
+            <Button variant="ghost" size="sm" onClick={cancelEffectEdit}>Cancel</Button>
+            {item.effect_config && (
+              <Button variant="danger" size="sm" icon={<Icon name="trash" className="icon-sm" />} onClick={removeEffect}>Remove</Button>
+            )}
+            <Button variant="primary" size="sm" icon={<Icon name="sparkles" className="icon-sm" />} onClick={saveEffect}>Save</Button>
+          </div>
         )}
 
         <IconButton
@@ -883,13 +1108,34 @@ export default function MediaPage() {
           </div>
         )}
 
-        <IconButton
-          variant="overlay"
-          icon={<Icon name={isFullscreen ? 'minimize' : 'maximize'} className="icon-md" />}
-          label={isFullscreen ? 'Exit fullscreen (F)' : 'Fullscreen (F)'}
-          onClick={toggleFullscreen}
-          className="viewer-nav viewer-nav-fs"
-        />
+        <div className="viewer-controls">
+          {!isImage && item.status === MEDIA_STATUS.READY && (
+            <Button
+              variant="ghost"
+              className="viewer-controls-speed"
+              aria-label={`Playback speed: ${speed}x`}
+              title={`Playback speed ${speed}x (next: ${nextSpeed(speed)}x)`}
+              onClick={cycleSpeed}
+            >
+              {speed}x
+            </Button>
+          )}
+          <IconButton
+            variant="overlay"
+            icon={<Icon name={magnifier.active ? 'zoomOut' : 'zoomIn'} className="icon-md" />}
+            label={magnifier.active ? 'Exit magnifier' : 'Magnify'}
+            onClick={toggleMagnifier}
+            disabled={editingEffect}
+          />
+          {canFullscreen && (
+            <IconButton
+              variant="overlay"
+              icon={<Icon name={isFullscreen ? 'minimize' : 'maximize'} className="icon-md" />}
+              label={isFullscreen ? 'Exit fullscreen (F)' : 'Fullscreen (F)'}
+              onClick={toggleFullscreen}
+            />
+          )}
+        </div>
 
         {isFullscreen && navItems.length > 1 && (
           <div className="viewer-counter">
@@ -975,8 +1221,11 @@ export default function MediaPage() {
           <div className="viewer-actions">
             <LikeButton count={item.likes || 0} onLike={handleLike} />
             <Button variant="ghost" size="sm" icon={<Icon name="info" className="icon-sm" />} onClick={() => setShowInfo(true)}>Info</Button>
+            {isImage && (
+              <Button variant="ghost" size="sm" icon={<Icon name="sparkles" className="icon-sm" />} onClick={startEffectEdit}>Effect</Button>
+            )}
             {canMerge && (
-              <Button variant="ghost" size="sm" icon={<Icon name="copy" className="icon-sm" />} onClick={() => setShowMerge(true)}>
+              <Button variant="ghost" size="sm" icon={<Icon name="copy" className="icon-sm" />} title="Merge duplicates (M)" onClick={() => setShowMerge(true)}>
                 Merge {duplicates.count} copies
               </Button>
             )}
@@ -1052,13 +1301,24 @@ export default function MediaPage() {
             ))}
           </tbody>
         </table>
+        <div className="info-actions">
+          <Button
+            variant="ghost"
+            size="sm"
+            icon={<Icon name="heart" className="icon-sm" />}
+            onClick={handleResetLikes}
+            disabled={!(item.likes > 0)}
+          >
+            Reset likes{(item.likes || 0) > 0 ? ` (${item.likes})` : ''}
+          </Button>
+        </div>
       </Modal>
 
       <Modal open={showMore} onClose={() => setShowMore(false)} title="More actions" className="viewer-more-modal">
         {renderOverflowActions('', () => setShowMore(false))}
       </Modal>
 
-      <Modal open={showDelete} onClose={() => setShowDelete(false)} title="Delete media">
+      <Modal open={showDelete} onClose={() => setShowDelete(false)} onConfirm={handleDelete} title="Delete media">
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <Icon name="warning" className="icon-md text-mut" />
           <p className="text-mut">Delete "<strong>{item?.title}</strong>"? This will remove it from the library and delete the file from disk.</p>
@@ -1069,7 +1329,7 @@ export default function MediaPage() {
         </div>
       </Modal>
 
-      <Modal open={showMerge} onClose={() => setShowMerge(false)} title="Merge duplicates">
+      <Modal open={showMerge} onClose={() => setShowMerge(false)} onConfirm={handleMerge} title="Merge duplicates">
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <Icon name="warning" className="icon-md text-mut" />
           <p className="text-mut">

@@ -71,6 +71,7 @@ export function initDb() {
   db.exec('CREATE INDEX IF NOT EXISTS idx_media_title ON media(title)');
   db.exec('CREATE INDEX IF NOT EXISTS idx_media_updated_at ON media(updated_at)');
   db.exec('CREATE INDEX IF NOT EXISTS idx_media_hash ON media(hash)');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_media_transcoded_path ON media(transcoded_path)');
   db.exec('CREATE INDEX IF NOT EXISTS idx_media_hidden_path ON media(hidden, path)');
 
   const existed = fs.existsSync(DB_PATH);
@@ -115,6 +116,7 @@ function migrateDb() {
     'ALTER TABLE folders ADD COLUMN thumbnail_media_id INTEGER REFERENCES media(id) ON DELETE SET NULL',
     'ALTER TABLE folders ADD COLUMN thumbnail_time REAL',
     'ALTER TABLE media ADD COLUMN thumbnail_time REAL',
+    'ALTER TABLE media ADD COLUMN effect_config TEXT',
   ];
 
   for (const sql of migrations) {

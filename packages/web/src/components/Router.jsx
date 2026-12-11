@@ -16,7 +16,7 @@ import Root from './Root';
 import TranscodeMonitor from './TranscodeMonitor';
 import Dashboard from './Dashboard';
 import ServerGate from './ServerGate.jsx';
-import { LikedPage, FolderPage, MediaPage, TagsPage, TagPage, TranscodesPage, DuplicatesPage, FailedPage } from './pages/index.js';
+import { TimelinePage, LikedPage, FolderPage, MediaPage, TagsPage, TagPage, TranscodesPage, DuplicatesPage, FailedPage, ConnectionsPage } from './pages/index.js';
 import ToasterMessage from './ToasterMessage';
 
 /** Persists the current view so a sleep/wake reload can resume it. The very
@@ -66,6 +66,7 @@ export default function Router() {
                   <Route path={r.root} element={<Root />}>
                     <Route index element={<IndexRedirect />} />
                     <Route path={r.dashboard} element={<Dashboard />} />
+                    <Route path={r.timeline} element={<TimelinePage />} />
                     <Route path={r.liked} element={<LikedPage />} />
                     <Route path={r.folder} element={<FolderPage />} />
                     <Route path={r.media} element={<MediaPage />} />
@@ -74,6 +75,7 @@ export default function Router() {
                     <Route path={r.transcodes} element={<TranscodesPage />} />
                     <Route path={r.duplicates} element={<DuplicatesPage />} />
                     <Route path={r.failed} element={<FailedPage />} />
+                    <Route path={r.connections} element={<ConnectionsPage />} />
                   </Route>
                   <Route path="*" element={<Navigate to={r.root} />} />
                 </Routes>

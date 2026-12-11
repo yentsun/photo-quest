@@ -5,6 +5,7 @@
  */
 
 import test from 'node:test';
+import { Writable } from 'node:stream';
 import { DatabaseSync as Database } from 'node:sqlite';
 import { CREATE_MEDIA_TABLE, CREATE_JOBS_TABLE, CREATE_FOLDERS_TABLE } from '@photo-quest/shared';
 import config from '@photo-quest/shared/config.js';
@@ -19,16 +20,22 @@ import endpoint_post_failed_repair from '../endpoints/97_post_failed_repair.js';
 import endpoint_post_duplicates_merge from '../endpoints/94_post_duplicates_merge.js';
 import endpoint_post_duplicates_delete from '../endpoints/95_post_duplicates_delete.js';
 import endpoint_patch_like from '../endpoints/25_patch_media_id_like.js';
+import endpoint_delete_likes from '../endpoints/26_delete_media_id_likes.js';
 import endpoint_post_scan from '../endpoints/30_post_media_scan.js';
 import endpoint_post_add from '../endpoints/35_post_media_add.js';
 import endpoint_delete from '../endpoints/40_delete_media_id.js';
 import endpoint_delete_folder from '../endpoints/45_delete_media_folder.js';
 import endpoint_patch_folder from '../endpoints/16_patch_folder_id.js';
 import endpoint_patch_media_thumbnail from '../endpoints/17_patch_media_id_thumbnail.js';
+import endpoint_patch_media_effect from '../endpoints/31_patch_media_id_effect.js';
+import endpoint_get_storage from '../endpoints/85_get_storage.js';
+import endpoint_get_storage_backup from '../endpoints/86_get_storage_backup.js';
+import endpoint_get_storage_manifest from '../endpoints/87_get_storage_manifest.js';
 
 let db;
 let kojo;
 let routes;
+let lastListMediaOpts;
 
 /* ------------------------------------------------------------------ */
 /*  Setup                                                              */
@@ -40,8 +47,13 @@ async function setup() {
   db.exec(CREATE_MEDIA_TABLE);
   db.exec(CREATE_JOBS_TABLE);
   db.exec(CREATE_FOLDERS_TABLE);
+  /* The real database gains `tags` through a migration (see src/db.js), so the
+     fixture needs it too for endpoints that read the column. */
+  db.exec("ALTER TABLE media ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'");
+  db.exec('ALTER TABLE media ADD COLUMN effect_config TEXT');
 
   routes = [];
+  lastListMediaOpts = null;
 
   kojo = {
     get: (key) => {
@@ -53,7 +65,16 @@ async function setup() {
       addHttpRoute: (config, handler) => {
         routes.push({ ...config, handler });
       },
-      listMedia: function() {
+      listMedia: function(opts = {}) {
+        lastListMediaOpts = opts;
+        if (opts.daysOnly) {
+          return {
+            days: [
+              { day: '2026-10-02', count: 3 },
+              { day: '2026-10-01', count: 2 },
+            ],
+          };
+        }
         const { total } = db.prepare('SELECT COUNT(*) AS total FROM media').get();
         const items = db.prepare('SELECT * FROM media ORDER BY created_at DESC').all();
         return { items, total };
@@ -98,6 +119,14 @@ async function setup() {
       },
       getMediaById: function(id) {
         return db.prepare('SELECT * FROM media WHERE id = ?').get(Number(id)) || null;
+      },
+      updateEffect: function(id, config) {
+        const json = config == null ? null : JSON.stringify(config);
+        const result = db.prepare("UPDATE media SET effect_config = ?, updated_at = datetime('now') WHERE id = ?").run(json, Number(id));
+        if (result.changes === 0) return null;
+        const media = db.prepare('SELECT * FROM media WHERE id = ?').get(Number(id));
+        media.effect_config = media.effect_config ? JSON.parse(media.effect_config) : null;
+        return media;
       },
       getMediaDuplicates: function(id) {
         const media = db.prepare('SELECT id, hash FROM media WHERE id = ? AND hidden = 0').get(Number(id));
@@ -146,6 +175,18 @@ async function setup() {
         const result = db.prepare('DELETE FROM media WHERE id = ?').run(Number(id));
         return { deleted: result.changes > 0 };
       },
+      resetLikes: function(id) {
+        const existing = db.prepare('SELECT likes FROM media WHERE id = ?').get(Number(id));
+        if (!existing) return null;
+        const wasLiked = (existing.likes || 0) > 0;
+        db.prepare("UPDATE media SET likes = 0, updated_at = datetime('now') WHERE id = ?").run(Number(id));
+        const media = this.getMediaById(id);
+        if (wasLiked) {
+          const { total } = db.prepare('SELECT COUNT(*) AS total FROM media WHERE hidden = 0 AND likes > 0').get();
+          media.likedCount = total;
+        }
+        return media;
+      },
       addMedia: function(folderId, folderName, files) {
         let added = 0;
         for (const file of files) {
@@ -177,11 +218,16 @@ async function setup() {
   await endpoint_post_duplicates_merge(kojo, logger);
   await endpoint_post_duplicates_delete(kojo, logger);
   await endpoint_patch_like(kojo, logger);
+  await endpoint_delete_likes(kojo, logger);
   await endpoint_post_add(kojo, logger);
   await endpoint_delete(kojo, logger);
   await endpoint_delete_folder(kojo, logger);
   await endpoint_patch_folder(kojo, logger);
   await endpoint_patch_media_thumbnail(kojo, logger);
+  await endpoint_patch_media_effect(kojo, logger);
+  await endpoint_get_storage(kojo, logger);
+  await endpoint_get_storage_backup(kojo, logger);
+  await endpoint_get_storage_manifest(kojo, logger);
 }
 
 function mockRes() {
@@ -200,6 +246,45 @@ function mockRes() {
       res._body = data ? JSON.parse(data) : null;
     },
   };
+  return res;
+}
+
+/** Response mock that captures a raw (non-JSON) body. */
+function mockRawRes() {
+  const res = {
+    _status: null,
+    _headers: {},
+    _body: null,
+    writeHead(status, headers = {}) {
+      res._status = status;
+      Object.assign(res._headers, headers);
+    },
+    setHeader(key, val) {
+      res._headers[key] = val;
+    },
+    end(data) {
+      res._body = data ?? null;
+    },
+  };
+  return res;
+}
+
+/** Writable response mock for handlers that stream a file. */
+function mockStreamRes() {
+  const res = new Writable({
+    write(chunk, _encoding, callback) {
+      res._chunks.push(Buffer.from(chunk));
+      callback();
+    },
+  });
+  res._chunks = [];
+  res._status = null;
+  res._headers = {};
+  res.writeHead = (status, headers = {}) => {
+    res._status = status;
+    Object.assign(res._headers, headers);
+  };
+  res.setHeader = (key, val) => { res._headers[key] = val; };
   return res;
 }
 
@@ -268,6 +353,52 @@ test('GET /media', async (t) => {
     t.assert.ok(Array.isArray(res._body.ids));
     t.assert.strictEqual(res._body.ids.length, 1);
     t.assert.strictEqual('items' in res._body, false);
+  });
+
+  await t.test('forwards the date range and paging params', async () => {
+    const route = findRoute('GET', '/media');
+    const req = mockReq('GET', '/media?from=2026-10-01&to=2026-10-31&limit=60&offset=120');
+    const res = mockRes();
+
+    await route.handler(req, res);
+
+    t.assert.strictEqual(res._status, 200);
+    t.assert.strictEqual(lastListMediaOpts.from, '2026-10-01');
+    t.assert.strictEqual(lastListMediaOpts.to, '2026-10-31');
+    t.assert.strictEqual(lastListMediaOpts.limit, 60);
+    t.assert.strictEqual(lastListMediaOpts.offset, 120);
+  });
+
+  await t.test('?days=1 returns per-day totals for the same filters', async () => {
+    const route = findRoute('GET', '/media');
+    const req = mockReq('GET', '/media?days=1&from=2026-10-01&to=2026-10-02&type=image');
+    const res = mockRes();
+
+    await route.handler(req, res);
+
+    t.assert.strictEqual(res._status, 200);
+    t.assert.deepStrictEqual(res._body.days, [
+      { day: '2026-10-02', count: 3 },
+      { day: '2026-10-01', count: 2 },
+    ]);
+    t.assert.strictEqual(lastListMediaOpts.daysOnly, true);
+    t.assert.strictEqual(lastListMediaOpts.from, '2026-10-01');
+    t.assert.strictEqual(lastListMediaOpts.to, '2026-10-02');
+    t.assert.strictEqual(lastListMediaOpts.type, 'image');
+  });
+
+  await t.test('?undated=1 asks for rows without a parseable day', async () => {
+    const route = findRoute('GET', '/media');
+    const req = mockReq('GET', '/media?undated=1&limit=60&offset=0');
+    const res = mockRes();
+
+    await route.handler(req, res);
+
+    t.assert.strictEqual(res._status, 200);
+    t.assert.strictEqual(lastListMediaOpts.undated, true);
+    t.assert.strictEqual(lastListMediaOpts.from, undefined);
+    t.assert.strictEqual(lastListMediaOpts.limit, 60);
+    t.assert.strictEqual(lastListMediaOpts.offset, 0);
   });
 });
 
@@ -371,6 +502,34 @@ test('PATCH /media/:id/like', async (t) => {
   await t.test('returns 404 for non-existent', async () => {
     const route = findRoute('PATCH', '/media/:id/like');
     const req = mockReq('PATCH', '/media/99999/like');
+    const res = mockRes();
+
+    await route.handler(req, res, { id: '99999' });
+
+    t.assert.strictEqual(res._status, 404);
+  });
+});
+
+test('DELETE /media/:id/likes', async (t) => {
+  await setup();
+
+  await t.test('resets the like count to zero', async () => {
+    const { lastInsertRowid: id } = db.prepare("INSERT INTO media (path, title, type, status, likes) VALUES ('reset.jpg', 'Reset', 'image', 'ready', 7)").run();
+
+    const route = findRoute('DELETE', '/media/:id/likes');
+    const req = mockReq('DELETE', `/media/${id}/likes`);
+    const res = mockRes();
+
+    await route.handler(req, res, { id: String(id) });
+
+    t.assert.strictEqual(res._status, 200);
+    t.assert.strictEqual(res._body.likes, 0);
+    t.assert.strictEqual(res._body.likedCount, 0);
+  });
+
+  await t.test('returns 404 for non-existent', async () => {
+    const route = findRoute('DELETE', '/media/:id/likes');
+    const req = mockReq('DELETE', '/media/99999/likes');
     const res = mockRes();
 
     await route.handler(req, res, { id: '99999' });
@@ -665,6 +824,109 @@ test('PATCH /media/:id/thumbnail', async (t) => {
   });
 });
 
+test('PATCH /media/:id/effect', async (t) => {
+  await setup();
+
+  await t.test('saves a normalised effect config', async (t) => {
+    const { lastInsertRowid: mediaId } = db.prepare("INSERT INTO media (path, title, type, status) VALUES (?, ?, ?, ?)").run('D:\\pics\\photo.jpg', 'Photo', 'image', 'ready');
+
+    const route = findRoute('PATCH', '/media/:id/effect');
+    const req = mockReq('PATCH', `/media/${mediaId}/effect`, {
+      effectConfig: { type: 'rays', center: { x: 0.25, y: 2 }, radius: 5, count: 100 },
+    });
+    const res = mockRes();
+
+    const promise = route.handler(req, res, { id: String(mediaId) });
+    req.emit();
+    await promise;
+
+    t.assert.strictEqual(res._status, 200);
+    t.assert.strictEqual(res._body.effect_config.type, 'rays');
+    t.assert.strictEqual(res._body.effect_config.center.x, 0.25);
+    t.assert.strictEqual(res._body.effect_config.center.y, 1);
+    t.assert.strictEqual(res._body.effect_config.radius, 0.75);
+    t.assert.strictEqual(res._body.effect_config.count, 24);
+  });
+
+  await t.test('accepts the arrows effect type', async (t) => {
+    const { lastInsertRowid: mediaId } = db.prepare("INSERT INTO media (path, title, type, status) VALUES (?, ?, ?, ?)").run('D:\\pics\\arrows.jpg', 'Arrows', 'image', 'ready');
+
+    const route = findRoute('PATCH', '/media/:id/effect');
+    const req = mockReq('PATCH', `/media/${mediaId}/effect`, {
+      effectConfig: { type: 'arrows', center: { x: 0.5, y: 0.5 }, radius: 0.2 },
+    });
+    const res = mockRes();
+
+    const promise = route.handler(req, res, { id: String(mediaId) });
+    req.emit();
+    await promise;
+
+    t.assert.strictEqual(res._status, 200);
+    t.assert.strictEqual(res._body.effect_config.type, 'arrows');
+  });
+
+  await t.test('accepts the hearts effect type', async (t) => {
+    const { lastInsertRowid: mediaId } = db.prepare("INSERT INTO media (path, title, type, status) VALUES (?, ?, ?, ?)").run('D:\\pics\\hearts.jpg', 'Hearts', 'image', 'ready');
+
+    const route = findRoute('PATCH', '/media/:id/effect');
+    const req = mockReq('PATCH', `/media/${mediaId}/effect`, {
+      effectConfig: { type: 'hearts', center: { x: 0.5, y: 0.5 }, radius: 0.2 },
+    });
+    const res = mockRes();
+
+    const promise = route.handler(req, res, { id: String(mediaId) });
+    req.emit();
+    await promise;
+
+    t.assert.strictEqual(res._status, 200);
+    t.assert.strictEqual(res._body.effect_config.type, 'hearts');
+  });
+
+  await t.test('clears the effect when passed null', async (t) => {
+    const { lastInsertRowid: mediaId } = db.prepare("INSERT INTO media (path, title, type, status, effect_config) VALUES (?, ?, ?, ?, ?)").run('D:\\pics\\clear.jpg', 'Clear', 'image', 'ready', JSON.stringify({ type: 'rays', center: { x: 0.5, y: 0.5 }, radius: 0.15 }));
+
+    const route = findRoute('PATCH', '/media/:id/effect');
+    const req = mockReq('PATCH', `/media/${mediaId}/effect`, { effectConfig: null });
+    const res = mockRes();
+
+    const promise = route.handler(req, res, { id: String(mediaId) });
+    req.emit();
+    await promise;
+
+    t.assert.strictEqual(res._status, 200);
+    t.assert.strictEqual(res._body.effect_config, null);
+
+    const row = db.prepare('SELECT effect_config FROM media WHERE id = ?').get(mediaId);
+    t.assert.strictEqual(row.effect_config, null);
+  });
+
+  await t.test('rejects an invalid effect config', async (t) => {
+    const { lastInsertRowid: mediaId } = db.prepare("INSERT INTO media (path, title, type, status) VALUES (?, ?, ?, ?)").run('D:\\pics\\bad.jpg', 'Bad', 'image', 'ready');
+
+    const route = findRoute('PATCH', '/media/:id/effect');
+    const req = mockReq('PATCH', `/media/${mediaId}/effect`, { effectConfig: { type: 'nope', center: { x: 0.5, y: 0.5 }, radius: 0.1 } });
+    const res = mockRes();
+
+    const promise = route.handler(req, res, { id: String(mediaId) });
+    req.emit();
+    await promise;
+
+    t.assert.strictEqual(res._status, 400);
+  });
+
+  await t.test('returns 404 for non-existent media', async (t) => {
+    const route = findRoute('PATCH', '/media/:id/effect');
+    const req = mockReq('PATCH', '/media/99999/effect', { effectConfig: { type: 'rays', center: { x: 0.5, y: 0.5 }, radius: 0.1 } });
+    const res = mockRes();
+
+    const promise = route.handler(req, res, { id: '99999' });
+    req.emit();
+    await promise;
+
+    t.assert.strictEqual(res._status, 404);
+  });
+});
+
 test('GET /duplicates', async (t) => {
   await setup();
 
@@ -905,6 +1167,97 @@ test('POST /duplicates/delete', async (t) => {
     await promise;
 
     t.assert.strictEqual(res._status, 400);
+  });
+});
+
+test('GET /storage', async (t) => {
+  await setup();
+
+  await t.test('reports every storage category', async () => {
+    db.exec("INSERT INTO media (path, title, type, folder, size, status) VALUES ('/a.jpg', 'A', 'image', '/media', 100, 'ready')");
+    db.exec("INSERT INTO media (path, title, type, folder, size, status) VALUES ('/b.mp4', 'B', 'video', '/media', 200, 'ready')");
+    db.exec("INSERT INTO media (path, title, type, folder, size, status, hidden) VALUES ('/gone.jpg', 'Gone', 'image', '/media', 999, 'ready', 1)");
+
+    const route = findRoute('GET', '/storage');
+    const res = mockRes();
+
+    await route.handler(mockReq('GET', '/storage'), res);
+
+    t.assert.strictEqual(res._status, 200);
+    t.assert.strictEqual(typeof res._body.db.path, 'string');
+    t.assert.strictEqual(typeof res._body.thumbs.bytes, 'number');
+    t.assert.strictEqual(typeof res._body.transcodes.count, 'number');
+
+    /* Hidden records do not count towards what the library occupies. */
+    t.assert.strictEqual(res._body.originals.count, 2);
+    t.assert.strictEqual(res._body.originals.bytes, 300);
+    t.assert.strictEqual(res._body.originals.images, 1);
+    t.assert.strictEqual(res._body.originals.videos, 1);
+
+    t.assert.ok(Array.isArray(res._body.volumes));
+  });
+});
+
+test('GET /storage/manifest', async (t) => {
+  await setup();
+
+  await t.test('returns a CSV attachment with a header row', async () => {
+    db.exec("INSERT INTO media (path, title, type, size, tags, status) VALUES ('/a.jpg', 'A', 'image', 10, '[\"beach\"]', 'ready')");
+
+    const route = findRoute('GET', '/storage/manifest');
+    const res = mockRawRes();
+
+    await route.handler(mockReq('GET', '/storage/manifest'), res);
+
+    t.assert.strictEqual(res._status, 200);
+    t.assert.ok(res._headers['Content-Type'].startsWith('text/csv'));
+    t.assert.ok(res._headers['Content-Disposition'].includes('.csv'));
+
+    const lines = res._body.replace('\ufeff', '').trim().split('\r\n');
+    t.assert.strictEqual(lines.length, 2);
+    t.assert.ok(lines[1].includes('/a.jpg'));
+    t.assert.ok(lines[1].includes('beach'));
+  });
+
+  await t.test('returns JSON when ?format=json is requested', async () => {
+    db.exec("INSERT INTO media (path, title, type, status) VALUES ('/json.jpg', 'Json', 'image', 'ready')");
+
+    const route = findRoute('GET', '/storage/manifest');
+    const res = mockRawRes();
+
+    await route.handler(mockReq('GET', '/storage/manifest?format=json'), res);
+
+    t.assert.strictEqual(res._status, 200);
+    t.assert.ok(res._headers['Content-Type'].startsWith('application/json'));
+    t.assert.ok(res._headers['Content-Disposition'].includes('.json'));
+
+    const body = JSON.parse(res._body);
+    const item = body.items.find((row) => row.path === '/json.jpg');
+    t.assert.ok(item);
+    t.assert.strictEqual(body.count, body.items.length);
+    t.assert.deepStrictEqual(item.tags, []);
+  });
+});
+
+test('GET /storage/backup', async (t) => {
+  await setup();
+
+  await t.test('streams a valid SQLite snapshot', async () => {
+    db.exec("INSERT INTO media (path, title, type, status) VALUES ('/a.jpg', 'A', 'image', 'ready')");
+
+    const route = findRoute('GET', '/storage/backup');
+    const res = mockStreamRes();
+    const finished = new Promise((resolve) => res.on('finish', resolve));
+
+    await route.handler(mockReq('GET', '/storage/backup'), res);
+    await finished;
+
+    t.assert.strictEqual(res._status, 200);
+    t.assert.ok(res._headers['Content-Disposition'].includes('.db'));
+
+    const body = Buffer.concat(res._chunks);
+    t.assert.ok(body.length > 0);
+    t.assert.strictEqual(body.subarray(0, 15).toString('latin1'), 'SQLite format 3');
   });
 });
 

@@ -16,7 +16,13 @@ import path from 'node:path';
 import os from 'node:os';
 import { DatabaseSync as Database } from 'node:sqlite';
 import { CREATE_MEDIA_TABLE, CREATE_JOBS_TABLE, CREATE_SCANS_TABLE, CREATE_IMPORT_QUEUE_TABLE, CREATE_FOLDERS_TABLE, CREATE_FAILED_SNAPSHOT_TABLE, SCAN_STATUS, IMPORT_STATUS, MEDIA_STATUS, HASH_VERSION } from '@photo-quest/shared';
-import scanMedia, { processOneItem, resumeIncompleteScans, abortDiscoveryWalk } from '../ops/scanMedia.js';
+import scanMedia, { processOneItem, resumeIncompleteScans, abortDiscoveryWalk, failScan } from '../ops/scanMedia.js';
+import { addSseClient, removeSseClient } from '../src/sse.js';
+
+/* These tests drive the import queue synchronously via drainQueue(), so the
+   background scan worker must not spawn: it opens the real `DB_PATH` database
+   (not this suite's in-memory one) and can mutate the live library. */
+process.env.SCAN_WORKER_DISABLED = '1';
 
 /** Create a temp directory tree with nested folders and media files. */
 function createFixtureTree() {
@@ -414,6 +420,109 @@ test('scanMedia — deduplication', async (t) => {
 });
 
 /* ------------------------------------------------------------------ */
+/*  Progress events                                                    */
+/* ------------------------------------------------------------------ */
+
+test('scanMedia — broadcasts discovery and date-refresh progress', async (t) => {
+  const root = createFixtureTree();
+  const db = makeDb();
+  const { ctx } = makeContext(db);
+  const scan = scanMedia.bind(ctx);
+  const client = { chunks: [], write(data) { client.chunks.push(data); } };
+
+  addSseClient(client);
+  try {
+    const first = await scan(root);
+    await drainQueue(db, first.scanId, ctx[1]);
+
+    client.chunks.length = 0;
+    const second = await scan(root);
+
+    const events = client.chunks.map(chunk =>
+      JSON.parse(chunk.replace(/^data: /, '').trim()));
+
+    const started = events.find(e => e.type === 'scan_started');
+    t.assert.ok(started, 'scan_started is broadcast');
+    t.assert.strictEqual(started.scanId, second.scanId);
+
+    const walk = events.filter(e => e.type === 'scan_progress' && e.phase === 'discovering');
+    t.assert.ok(walk.length > 0, 'discovery progress is broadcast');
+    const lastWalk = walk.at(-1);
+    t.assert.strictEqual(lastWalk.scanId, second.scanId);
+    t.assert.strictEqual(lastWalk.files, 5);
+    t.assert.strictEqual(lastWalk.directories, 4);
+
+    const dates = events.filter(e => e.type === 'scan_progress' && e.phase === 'refreshing_dates');
+    t.assert.ok(dates.length > 0, 'date-refresh progress is broadcast');
+    t.assert.deepStrictEqual(
+      { scanId: dates.at(-1).scanId, processed: dates.at(-1).processed, total: dates.at(-1).total },
+      { scanId: second.scanId, processed: 5, total: 5 },
+    );
+  } finally {
+    removeSseClient(client);
+    cleanup(root);
+    db.close();
+  }
+});
+
+test('scanMedia — failScan marks the scan failed and notifies clients', async (t) => {
+  const db = makeDb();
+  const client = { chunks: [], write(data) { client.chunks.push(data); } };
+  const { lastInsertRowid } = db.prepare(
+    'INSERT INTO scans (dir_path, total, status) VALUES (?, 0, ?)'
+  ).run('D:\\broken', SCAN_STATUS.DISCOVERING);
+
+  addSseClient(client);
+  try {
+    failScan(db, lastInsertRowid, new Error('walk failed'));
+
+    t.assert.strictEqual(getScan(db, lastInsertRowid).status, SCAN_STATUS.FAILED);
+    const events = client.chunks.map(chunk =>
+      JSON.parse(chunk.replace(/^data: /, '').trim()));
+    t.assert.deepStrictEqual(events, [{
+      type: 'scan_failed',
+      scanId: Number(lastInsertRowid),
+      error: 'walk failed',
+    }]);
+  } finally {
+    removeSseClient(client);
+    db.close();
+  }
+});
+
+test('scanMedia — stops the date refresh when the scan is cancelled', async (t) => {
+  const root = createFixtureTree();
+  const db = makeDb();
+  const { ctx } = makeContext(db);
+  const scan = scanMedia.bind(ctx);
+
+  try {
+    const first = await scan(root);
+    await drainQueue(db, first.scanId, ctx[1]);
+
+    /* Cancel as soon as the next scan record exists. */
+    const timer = setInterval(() => {
+      const row = db.prepare(
+        "SELECT id FROM scans WHERE status = 'discovering' ORDER BY id DESC LIMIT 1"
+      ).get();
+      if (!row) return;
+      db.prepare("UPDATE scans SET status = 'cancelled' WHERE id = ?").run(row.id);
+      clearInterval(timer);
+    }, 1);
+
+    const result = await scan(root);
+    clearInterval(timer);
+
+    t.assert.strictEqual(result.cancelled, true);
+    t.assert.strictEqual(getScan(db, result.scanId).status, SCAN_STATUS.CANCELLED);
+    t.assert.strictEqual(allQueueItems(db, result.scanId).length, 0);
+  } finally {
+    cleanup(root);
+    db.close();
+  }
+});
+
+/* ------------------------------------------------------------------ */
 /*  .ts stale-record cleanup tests                                     */
 /* ------------------------------------------------------------------ */
 
@@ -536,6 +645,44 @@ test('scanMedia — resume after interruption', async (t) => {
 
     t.assert.strictEqual(allMedia(db).length, 4);
     t.assert.strictEqual(getScan(db, scanId).processed, 4);
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/*  Derived transcode outputs                                          */
+/* ------------------------------------------------------------------ */
+
+test('scanMedia — transcode outputs', async (t) => {
+  let root;
+
+  t.beforeEach(() => { root = createFixtureTree(); });
+  t.afterEach(() => { cleanup(root); });
+
+  await t.test('does not import a file that is another record\'s transcoded_path', async () => {
+    const db = makeDb();
+    const { ctx } = makeContext(db);
+
+    /* An already-transcoded record claims the derived output. Re-scanning the
+       folder must not turn that output into its own media row, because deleting
+       such a row would unlink the original record's playable file. */
+    const converted = path.join(root, 'photo_converted.mp4');
+    fs.writeFileSync(converted, 'converted-bytes');
+    db.prepare(
+      "INSERT INTO media (path, title, status, transcoded_path) VALUES (?, 'Photo', 'ready', ?)"
+    ).run(path.join(root, 'photo.mov'), converted);
+
+    const scan = bindScanMedia(db);
+    const result = await scan(root);
+    await drainQueue(db, result.scanId, ctx[1]);
+
+    const convertedItem = allQueueItems(db, result.scanId).find(i => i.path === converted);
+    t.assert.ok(convertedItem, 'the derived output was discovered by the scan');
+    t.assert.strictEqual(convertedItem.status, IMPORT_STATUS.COMPLETED);
+    t.assert.strictEqual(
+      allMedia(db).some(row => row.path === converted),
+      false,
+      'no media row was created for the derived output'
+    );
   });
 });
 

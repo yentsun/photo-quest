@@ -1,13 +1,14 @@
 {
   "name": "@photo-quest/web",
-  "version": "0.19.0",
+  "version": "0.26.0",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "serve": "node scripts/serve-dist.js"
+    "serve": "node scripts/serve-dist.js",
+    "test": "node --test test/*.test.js"
   },
   "dependencies": {
     "@photo-quest/shared": "workspace:*",

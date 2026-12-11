@@ -11,6 +11,8 @@
  *              (parentId, subtreeCounts, previewMediaId)
  */
 
+import { dayKeyForMedia, UNKNOWN_DAY } from '../utils/timeline.js';
+
 const DB_NAME = 'media-browser';
 const DB_VERSION = 1;
 
@@ -203,7 +205,7 @@ export async function idbDeleteFolder(id) {
  * Read media items from IDB, applying the same filters as the server's
  * listMedia op (folder, subtree, liked, limit, offset).
  *
- * @param {{ folder?: string, subtree?: boolean, liked?: boolean, limit?: number, offset?: number }} opts
+ * @param {{ folder?: string, subtree?: boolean, liked?: boolean, from?: string, to?: string, limit?: number, offset?: number }} opts
  * @returns {Promise<{ items: Object[], total: number }>}
  */
 /**
@@ -239,7 +241,7 @@ function idbCountMedia(db, filters) {
   });
 }
 
-export async function idbGetMedia({ folder, subtree, liked, limit, offset, sort, search, tag, type } = {}) {
+export async function idbGetMedia({ folder, subtree, liked, from, to, undated, limit, offset, sort, search, tag, type } = {}) {
   const db = await openDB();
 
   /* Count-only reads (limit === 0): never clone/sort the whole store. */
@@ -270,6 +272,19 @@ export async function idbGetMedia({ folder, subtree, liked, limit, offset, sort,
   /* Mirror server's liked filter */
   if (liked) {
     items = items.filter(m => m.likes > 0);
+  }
+
+  /* Mirror server's day range (first ten characters of the raw stored date)
+     and its "unknown" bucket for rows whose date is not `YYYY-MM-DD`. */
+  if (from || to) {
+    items = items.filter(m => {
+      const day = dayKeyForMedia(m);
+      return (!from || day >= from) && (!to || day <= to);
+    });
+  }
+
+  if (undated) {
+    items = items.filter(m => dayKeyForMedia(m) === UNKNOWN_DAY);
   }
 
   /* Mirror server's type filter */
@@ -305,8 +320,8 @@ export async function idbGetMedia({ folder, subtree, liked, limit, offset, sort,
     items.sort((a, b) => b.likes - a.likes);
   } else {
     items.sort((a, b) => {
-      const aDate = a.date_taken || a.created_at || '';
-      const bDate = b.date_taken || b.created_at || '';
+      const aDate = a.date_taken ?? a.created_at ?? '';
+      const bDate = b.date_taken ?? b.created_at ?? '';
       const dateCompare = bDate.localeCompare(aDate);
       if (dateCompare !== 0) return dateCompare;
       const pathA = a.path || '', pathB = b.path || '';

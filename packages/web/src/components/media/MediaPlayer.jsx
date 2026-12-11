@@ -5,11 +5,16 @@ const MediaPlayer = forwardRef(function MediaPlayer({
   src,
   title = '',
   autoPlay = true,
+  speed = 1,
   onEnded,
   onError,
+  mediaRef,
+  mediaProps,
+  magnifierActive = false,
   className = '',
 }, ref) {
-  const videoRef = useRef(null);
+  const localVideoRef = useRef(null);
+  const videoRef = mediaRef ?? localVideoRef;
   const [buffering, setBuffering] = useState(true);
   const [error, setError] = useState(null);
   /* Tracks whether autoplay has begun for the current source, so playback is
@@ -20,6 +25,9 @@ const MediaPlayer = forwardRef(function MediaPlayer({
   if (src !== renderedSrc) {
     setRenderedSrc(src);
     setBuffering(true);
+    /* Clear any previous failure too, otherwise its overlay lingers over the
+       next video. */
+    setError(null);
     startedRef.current = false;
   }
 
@@ -50,20 +58,26 @@ const MediaPlayer = forwardRef(function MediaPlayer({
   useEffect(() => {
     const v = videoRef.current;
     if (!v) return;
-    const saved = localStorage.getItem('player_volume');
-    if (saved !== null) {
-      try {
+    try {
+      const saved = localStorage.getItem('player_volume');
+      if (saved !== null) {
         const { volume, muted } = JSON.parse(saved);
         v.volume = volume ?? 1;
         v.muted = muted ?? false;
-      } catch {}
-    }
-  }, [src, autoPlay]);
+      }
+    } catch {}
+    /* Re-apply on every source change (loading a new source resets the rate)
+     * and whenever the control panel changes the speed. */
+    v.playbackRate = speed;
+    v.defaultPlaybackRate = speed;
+  }, [src, autoPlay, speed, videoRef]);
 
   const handleVolumeChange = () => {
     const v = videoRef.current;
     if (!v) return;
-    localStorage.setItem('player_volume', JSON.stringify({ volume: v.volume, muted: v.muted }));
+    try {
+      localStorage.setItem('player_volume', JSON.stringify({ volume: v.volume, muted: v.muted }));
+    } catch {}
   };
 
   return (
@@ -79,11 +93,12 @@ const MediaPlayer = forwardRef(function MediaPlayer({
         </div>
       )}
       <video
+        {...mediaProps}
         ref={videoRef}
         src={src}
         preload="auto"
         className={['media-player-video', className].filter(Boolean).join(' ')}
-        controls={!buffering}
+        controls={!buffering && !magnifierActive}
         loop
         onEnded={onEnded}
         playsInline

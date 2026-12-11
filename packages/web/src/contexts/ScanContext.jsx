@@ -6,16 +6,23 @@
  * The ImportProgressBar in Root.jsx is the source of truth — it updates
  * this context as SSE events arrive.
  *
+ * `isRefreshing` spans the whole client-driven Refresh loop (all folders),
+ * while `isScanning` only reflects server-reported scan activity. Both are
+ * needed: the refresh button must stay disabled between per-folder scans.
+ *
  * Also carries a transient status message ("Refreshing library…", "Imported
  * 12 files.") that the global RefreshToaster surfaces as a toast.
  */
 
 import { createContext, useContext, useState, useCallback, useRef } from 'react';
 
-const ScanContext = createContext({ isScanning: false });
+const ScanContext = createContext({ isScanning: false, isRefreshing: false });
 
 export function ScanProvider({ children }) {
   const [isScanning, setIsScanning] = useState(false);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  /* { index, total, path } for the folder the Refresh loop is currently on. */
+  const [refreshFolder, setRefreshFolder] = useState(null);
   const [statusMessage, setStatusMessageState] = useState(null);
   const dismissTimer = useRef(null);
   /* Set to true by the Stop/import-cancel handler so any long-running refresh
@@ -37,7 +44,7 @@ export function ScanProvider({ children }) {
   }, []);
 
   return (
-    <ScanContext.Provider value={{ isScanning, setIsScanning, statusMessage, setStatusMessage, abortRef, abortRefresh }}>
+    <ScanContext.Provider value={{ isScanning, setIsScanning, isRefreshing, setIsRefreshing, refreshFolder, setRefreshFolder, statusMessage, setStatusMessage, abortRef, abortRefresh }}>
       {children}
     </ScanContext.Provider>
   );

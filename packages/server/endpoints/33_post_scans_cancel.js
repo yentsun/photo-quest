@@ -29,6 +29,11 @@ export default async (kojo, logger) => {
       return json(res, 400, { error: `Scan is already ${scan.status}` });
     }
 
+    /* Collect every active scan before updating so each one gets an event. */
+    const activeScans = db.prepare(
+      "SELECT id FROM scans WHERE status IN ('importing', 'discovering')"
+    ).all();
+
     /* Kill all active workers and stop any in-progress disk walks. */
     terminateAllScanWorkers();
     abortDiscoveryWalk();
@@ -38,8 +43,10 @@ export default async (kojo, logger) => {
       "UPDATE scans SET status = ? WHERE status IN ('importing', 'discovering')"
     ).run(SCAN_STATUS.CANCELLED);
 
-    broadcastSse({ type: 'import_cancelled', scanId });
-    logger.info(`Scan ${scanId} cancelled by user (all active scans stopped)`);
+    for (const active of activeScans) {
+      broadcastSse({ type: 'import_cancelled', scanId: active.id });
+    }
+    logger.info(`Scan ${scanId} cancelled by user (${activeScans.length} active scan(s) stopped)`);
 
     json(res, 200, { scanId, status: SCAN_STATUS.CANCELLED });
   });

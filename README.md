@@ -4,10 +4,20 @@ A self-hosted media library PWA for browsing, organizing, and enjoying your phot
 
 ## Features
 
-- **Cross-device access** - View your media library from any device on your network
-- **Native folder picker** - Add folders using your browser's file picker
+- **Cross-device access** - View your media library from any device on your network, as an installable PWA or via the QR code in the sidebar
+- **Timeline** - Browse everything grouped by day, filter by a date range, and load more automatically as you scroll
+- **Native folder picker** - Add folders using your browser's file picker, with recursive indexing of multiple folders
+- **Tags** - Tag media and browse everything by tag
+- **Like system** - Like your favorite media, unlimited likes per item, and reset likes from the Info panel
+- **Duplicate detection** - Group byte-identical copies by full-content hash, then merge them into one record (keeping likes and tags) or delete the extras
+- **Failed media** - Find files that are missing or failed processing, and fix or merge them
+- **Animated doodle effects** - Draw an accent circle on a photo and play rays, arrows, or hearts over it
+- **Magnifier** - Zoom 3x into a photo or video and drag to pan
+- **Playback speed** - Cycle videos through 1x, 0.5x, and 0.25x
 - **Slideshow mode** - Full-screen slideshows with random or sequential order
-- **Like system** - Like your favorite media, unlimited likes per item
+- **Transcoding** - On-demand transcoding to MP4 with a pause/resume queue
+- **Storage & backups** - Disk usage stats, one-click database backup, and CSV/JSON library manifests
+- **Connections** - Discover and switch between known servers, each with its own storage summary
 - **Offline support** - PWA caches viewed media for offline access
 - **Responsive UI** - Works on desktop and mobile
 
@@ -43,9 +53,11 @@ use `pnpm dev` instead.
 
 1. Click **Add Folder** → **Browse for folder…** to pick a folder with photos/videos (a native folder dialog opens on the server)
 2. Wait for the import to finish (progress bar shown at the top)
-3. Browse your media in the Library view
+3. Browse your media in the Folders view or the day-grouped Timeline
 4. Click a thumbnail to view it, or click **Shuffle** to start a slideshow
 5. Like your favorites — they appear in the **Liked** section
+6. Open a photo and use **Effect** to draw a doodle overlay (rays, arrows, or hearts)
+7. Open **Duplicates** to merge or delete byte-identical copies, or **Failed** to repair broken records
 
 ### Keyboard shortcuts
 
@@ -56,10 +68,11 @@ use `pnpm dev` instead.
 | Space | Play/pause video |
 | Enter | Like |
 | T | Add a tag |
+| M | Merge duplicate copies (when present) |
 | F | Toggle fullscreen |
 | I | Show media info |
 | Delete | Delete media |
-| Escape | Exit fullscreen |
+| Escape | Exit fullscreen or magnifier, cancel an effect edit |
 
 ### Accessing from other devices
 
@@ -68,6 +81,44 @@ The network URL is shown in the header (e.g., `http://192.168.0.105:7837`). Open
 ### Refreshing the library
 
 Click **Refresh** on the dashboard to rescan all folders for new files.
+
+## MCP server
+
+`packages/mcp` exposes the library as Model Context Protocol tools so an AI
+assistant can browse, search, and organise it. The server proxies the running
+Photo Quest HTTP API, so it needs no direct database access and works against
+any instance on your network.
+
+Start Photo Quest, then register `packages/mcp/index.js` as a local stdio server
+in your MCP client. MCP clients do not discover servers from a repository, so
+this registration is required once per client or project.
+
+The configuration shape depends on the client; the values it needs are:
+
+```text
+server:       photo-quest
+transport:    stdio
+command:      node <photo-quest>/packages/mcp/index.js
+environment:  PHOTO_QUEST_URL=<photo-quest-url>   # optional
+```
+
+`PHOTO_QUEST_URL` defaults to the `serverPort` from `config.json` (`http://localhost:7837` unless changed).
+
+| Tool | Purpose |
+|------|---------|
+| `get_library` | Show the open database and its item count |
+| `list_media` | Search and page through media with the same filters as the app |
+| `get_media` | Fetch one media item by id |
+| `list_tags` | List tags with usage counts |
+| `list_folders` | List folders with media counts and parents |
+| `list_jobs` | Show transcode queue progress and errors |
+| `list_duplicates` | List groups sharing a stored content hash |
+| `merge_duplicates` | Merge a duplicate group, deleting the extra copies from disk |
+| `list_failed` | List missing/unreadable or failed media |
+| `get_storage` | Report disk usage and free space |
+| `scan_folder` | Index a folder on the server machine |
+| `update_media_tags` | Replace a media item's tags |
+| `like_media` | Add likes to a media item |
 
 ## Updating
 
@@ -88,7 +139,7 @@ pnpm dev:fresh
 # Or, if dependencies are already installed
 pnpm dev
 
-# Run server tests
+# Run server and MCP tests
 pnpm test
 ```
 
@@ -99,6 +150,7 @@ packages/
   shared/   - Shared constants, schema, routes
   server/   - HTTP API server (kojo + node:sqlite) + scan worker thread
   web/      - React PWA (Vite)
+  mcp/      - Model Context Protocol server (stdio, proxies the HTTP API)
   electron/ - Optional headless tray app (spawns the server)
 ```
 

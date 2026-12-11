@@ -406,7 +406,7 @@ export default function FolderPage() {
     <div className="page" {...swipe}>
       {breadcrumbs.length > 0 && (
         <nav className="breadcrumb-nav">
-          <Button variant="text" onClick={() => navigate('/dashboard')}>Library</Button>
+          <Button variant="text" onClick={() => navigate('/dashboard')}>Folders</Button>
           {breadcrumbs.map((crumb, i) => {
             const name = getFolderName(crumb);
             const isLast = i === breadcrumbs.length - 1;
@@ -559,7 +559,7 @@ export default function FolderPage() {
         )}
       </Modal>
 
-      <Modal open={showRemove} onClose={() => setShowRemove(false)} title="Remove folder">
+      <Modal open={showRemove} onClose={() => setShowRemove(false)} onConfirm={confirmRemove} title="Remove folder">
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <Icon name="warning" className="icon-md text-mut" />
           <p className="text-mut">

@@ -30,6 +30,9 @@ export const clientRoutes = {
   /** Main media library dashboard -- the default landing page. */
   dashboard: '/dashboard',
 
+  /** Chronological, day-grouped view of the whole library. */
+  timeline: '/timeline',
+
   /** Liked media section -- shows items with likes > 0. */
   liked: '/liked',
 
@@ -54,6 +57,9 @@ export const clientRoutes = {
   /** Failed media section -- items whose file is missing/unreadable or whose
    *  processing failed, grouped by content hash. */
   failed: '/failed',
+
+  /** Connections section -- known servers and their storage usage. */
+  connections: '/connections',
 };
 
 // ---------------------------------------------------------------------------
@@ -87,8 +93,14 @@ export const apiRoutes = {
   /** PATCH -- increment the like count for a media item. */
   mediaLike: '/media/:id/like',
 
+  /** DELETE -- reset the like count for a media item to zero. */
+  mediaLikesReset: '/media/:id/likes',
+
   /** PATCH -- update the tags array for a media item. */
   mediaTags: '/media/:id/tags',
+
+  /** PATCH -- set or clear the animated doodle effect for a media item. */
+  mediaEffect: '/media/:id/effect',
 
   /** PATCH -- set a custom thumbnail frame for a video. */
   mediaThumbnail: '/media/:id/thumbnail',
@@ -161,6 +173,17 @@ export const apiRoutes = {
 
   /** GET  -- Current library status (connected DB path, name, item counts). */
   libraryStatus: '/library',
+
+  /** GET  -- Disk usage stats for the library (database, thumbnails,
+   *  transcoded outputs, originals) plus free space per involved volume. */
+  storage: '/storage',
+
+  /** GET  -- Download a consistent snapshot of the library database. */
+  storageBackup: '/storage/backup',
+
+  /** GET  -- Download a manifest of every media item. `?format=csv` (default)
+   *  or `?format=json`. */
+  storageManifest: '/storage/manifest',
 
   /** POST -- Upload a media file from a mobile client. Body: { fileName, data: base64 }. */
   mediaUpload: '/media/upload',

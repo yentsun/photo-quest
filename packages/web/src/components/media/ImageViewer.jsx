@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import Loader from '../ui/Loader.jsx';
 
-export default function ImageViewer({ src, alt = '', className = '' }) {
+export default function ImageViewer({ src, alt = '', className = '', mediaRef, mediaProps, onClick }) {
   const [status, setStatus] = useState('loading');
 
   useEffect(() => {
@@ -31,6 +31,9 @@ export default function ImageViewer({ src, alt = '', className = '' }) {
         </div>
       )}
       <img
+        {...mediaProps}
+        onClick={onClick}
+        ref={mediaRef}
         src={src}
         alt={alt}
         className={['image-viewer-img', status !== 'loaded' ? 'image-viewer-img-hidden' : '', className].filter(Boolean).join(' ')}

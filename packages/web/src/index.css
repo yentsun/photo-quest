@@ -736,10 +736,108 @@ body {
   background: var(--sol-bg); border: 1px solid var(--sol-border);
   font-size: var(--fs-sm); color: var(--sol-text-em); word-break: break-all;
 }
+/* Library database management modal */
+.library-info {
+  padding: 12px 14px;
+  background: var(--sol-dim); border: 1px solid var(--sol-border);
+  border-radius: 6px;
+}
+.library-info-label {
+  margin: 0 0 6px; font-size: var(--fs-xs);
+  color: var(--sol-text-mut); text-transform: uppercase; letter-spacing: 0.04em;
+}
+.library-info-name {
+  margin: 0 0 4px; font-size: var(--fs-md); color: var(--sol-text-em);
+  font-weight: 600; word-break: break-all;
+}
+.library-info-path {
+  margin: 0 0 6px; font-size: var(--fs-sm); color: var(--sol-text-mut);
+  word-break: break-all;
+}
+.library-info-meta {
+  margin: 0; font-size: var(--fs-sm); color: var(--sol-accent);
+}
+
+/* Storage section of the Connections modal */
+.storage-section { display: flex; flex-direction: column; gap: 10px; }
+.storage-title {
+  margin: 0; font-size: var(--fs-xs);
+  color: var(--sol-text-mut); text-transform: uppercase; letter-spacing: 0.04em;
+}
+.storage-rows {
+  margin: 0; padding: 10px 12px;
+  background: var(--sol-dim); border: 1px solid var(--sol-border); border-radius: 6px;
+  display: flex; flex-direction: column; gap: 6px;
+}
+.storage-row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.storage-row dt { margin: 0; font-size: var(--fs-sm); color: var(--sol-text-mut); }
+.storage-row dd { margin: 0; font-size: var(--fs-sm); color: var(--sol-text-em); text-align: right; }
+.storage-row-note { color: var(--sol-text-mut); }
+.storage-volume { display: flex; flex-direction: column; gap: 4px; }
+.storage-volume-head {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 12px;
+  font-size: var(--fs-xs); color: var(--sol-text-mut);
+}
+.storage-volume-path {
+  color: var(--sol-text-em);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.storage-backups { display: flex; flex-wrap: wrap; gap: 8px; }
+
+/* Servers list (Connections view + server detail modal) */
+.server-list { display: flex; flex-direction: column; gap: 10px; max-width: 720px; }
+.server-row {
+  border: 1px solid var(--sol-border); border-radius: 6px;
+  background: var(--sol-dim); overflow: hidden;
+}
+.server-row-head {
+  width: 100%; height: auto; padding: 10px 12px;
+  justify-content: space-between; gap: 12px;
+  background: transparent; border: 0; border-radius: 0;
+  text-align: left; white-space: normal;
+}
+.server-row-head:hover { background: var(--sol-surface); border: 0; }
+.server-row-main { display: flex; align-items: center; gap: 10px; min-width: 0; color: var(--sol-text-mut); }
+.server-row-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.server-row-url {
+  font-size: var(--fs-sm); color: var(--sol-text-em);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.server-row-summary { font-size: var(--fs-xs); color: var(--sol-text-mut); }
+.server-row-tail { display: flex; align-items: center; gap: 8px; flex-shrink: 0; color: var(--sol-text-mut); }
+.server-status-error { font-size: var(--fs-xs); color: var(--sol-red); margin: 0; }
+.server-addresses {
+  list-style: none; margin: 0; padding: 0;
+  display: flex; flex-direction: column; gap: 4px;
+}
+.server-address {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 12px;
+  padding: 8px 10px; background: var(--sol-dim);
+  border: 1px solid var(--sol-border); border-radius: 6px;
+}
+.server-address-best { border-color: var(--sol-accent); }
+.server-address-url {
+  font-size: var(--fs-sm); color: var(--sol-text-em);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.server-address-tag { font-size: var(--fs-xs); color: var(--sol-accent); flex-shrink: 0; }
+
 /* ─── Image viewer ─── */
 .image-viewer { position: relative; width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; }
 .image-viewer-img { max-width: 100%; max-height: 100%; object-fit: contain; display: block; }
 .image-viewer-img-hidden { visibility: hidden; }
+/* Scope gesture ownership to media, leaving navigation and video controls as
+   unscaled siblings. Touch/selection are only suspended while the user has
+   explicitly turned the magnifier on, so native long-press stays available. */
+.image-viewer-img, .media-player-video { transform-origin: 0 0; }
+.image-viewer-img { cursor: zoom-in; }
+[data-magnified="true"] {
+  touch-action: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  cursor: grabbing;
+  will-change: transform;
+}
 .image-viewer-state {
   position: absolute; inset: 0;
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px;
@@ -831,23 +929,138 @@ body {
 .viewer-nav-right { right: 8px; top: 50%; transform: translateY(-50%); }
 .viewer-nav-up    { top: 8px;   left: 50%; transform: translateX(-50%); }
 .viewer-nav-down  { bottom: 8px; left: 50%; transform: translateX(-50%); }
-.viewer-nav-fs   { position: absolute; top: 8px; right: 8px; z-index: 2; }
 .viewer-counter {
   position: absolute; bottom: 14px; left: 50%; transform: translateX(-50%);
   padding: 2px 12px; background: rgba(0,0,0,0.6); color: rgba(255,255,255,0.8);
   font-size: var(--fs-sm); z-index: 2;
 }
 
-/* Fullscreen: fade nav in on viewport hover */
+/* Same-rank viewer controls (playback speed, magnify, fullscreen) live in one
+   panel so they never overlap each other. */
+.viewer-controls {
+  position: absolute; top: 8px; right: 8px; z-index: 2;
+  display: flex; align-items: center; gap: 4px;
+}
+.viewer-controls-speed {
+  width: 42px; height: var(--row-h); padding: 0;
+  background: rgba(0,0,0,0.5); border-color: transparent;
+  color: rgba(255,255,255,0.85); font-size: var(--fs-sm); font-variant-numeric: tabular-nums;
+}
+.viewer-controls-speed:hover { background: rgba(0,0,0,0.75); color: #fff; border-color: transparent; }
+
+/* ─── Doodle effect overlay ─── */
+.doodle-overlay {
+  position: absolute;
+  z-index: 1;
+  pointer-events: none;
+  transform-origin: 0 0;
+}
+.doodle-overlay-svg { display: block; overflow: visible; }
+
+/* Rays drawn from the accent circle, pulsing outward once in a chalky white. */
+.doodle-ray {
+  stroke: rgba(255, 255, 255, 0.95);
+  stroke-width: 4;
+  stroke-linecap: round;
+  /* A short dash that travels from the circle edge to past the tip, so the
+     motion reads as movement rather than a fade. The final offset clears the
+     path completely so no dot is left behind. */
+  stroke-dasharray: 0.28 1.06;
+  stroke-dashoffset: 0.28;
+  animation: doodle-ray 0.73s linear 1 forwards;
+  filter: drop-shadow(0 0 5px rgba(255, 255, 255, 0.75));
+}
+@keyframes doodle-ray {
+  0%   { stroke-dashoffset: 0.28; }
+  100% { stroke-dashoffset: -1.05; }
+}
+
+/* Arrows pulse in toward the accent circle and back out, twice, then vanish. */
+.doodle-arrow {
+  animation: doodle-arrow 1.6s ease-in-out 1 forwards;
+}
+.doodle-arrow-path {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.95);
+  stroke-width: 4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  filter: drop-shadow(0 0 5px rgba(255, 255, 255, 0.75));
+}
+@keyframes doodle-arrow {
+  0%   { transform: translate(var(--ax), var(--ay)); opacity: 1; }
+  25%  { transform: translate(0, 0); opacity: 1; }
+  50%  { transform: translate(var(--ax), var(--ay)); opacity: 1; }
+  75%  { transform: translate(0, 0); opacity: 1; }
+  92%  { transform: translate(0, 0); opacity: 1; }
+  100% { transform: translate(0, 0); opacity: 0; }
+}
+
+/* Hearts of varied sizes rising from the accent circle edge, then popping. */
+.doodle-heart {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: doodle-heart 1.2s linear 1 both;
+}
+.doodle-heart-path {
+  fill: rgba(255, 175, 195, 0.95);
+  filter: drop-shadow(0 0 5px rgba(255, 150, 180, 0.75));
+}
+@keyframes doodle-heart {
+  0%   { transform: translate(0, 0) scale(0.35); opacity: 0; }
+  10%  { opacity: 1; }
+  100% { transform: translate(var(--drift), calc(var(--rise) * -1.05)) scale(1.5); opacity: 0; }
+}
+
+/* Editor: draggable circle plus a resize handle on the +x axis. */
+.doodle-accent-move {
+  fill: rgba(38, 139, 210, 0.18);
+  pointer-events: all;
+  cursor: move;
+}
+.doodle-accent-outline {
+  fill: none;
+  stroke: #fff;
+  stroke-width: 2;
+  stroke-dasharray: 6 6;
+  pointer-events: none;
+}
+.doodle-accent-handle-line { stroke: rgba(255, 255, 255, 0.6); stroke-width: 1; stroke-dasharray: 3 3; }
+.doodle-accent-handle {
+  fill: var(--sol-accent);
+  stroke: #fff;
+  stroke-width: 2;
+  pointer-events: all;
+  cursor: nwse-resize;
+}
+.doodle-accent-center { fill: #fff; pointer-events: none; }
+
+.doodle-editor-bar {
+  position: absolute;
+  bottom: 16px; left: 50%; transform: translateX(-50%);
+  z-index: 3;
+  display: flex; align-items: center; gap: 8px;
+  padding: 8px 12px;
+  background: rgba(0, 0, 0, 0.72);
+  border: 1px solid var(--sol-border);
+  border-radius: 8px;
+}
+.doodle-editor-hint { color: rgba(255, 255, 255, 0.7); font-size: var(--fs-sm); margin-right: 4px; }
+.doodle-editor-type { width: 96px; }
+.doodle-editor-count { width: 56px; }
+@media (max-width: 639px) { .doodle-editor-hint { display: none; } }
+
+
+/* Fullscreen: fade the overlay controls in on viewport hover */
 .viewer-fullscreen .viewer-nav { opacity: 0; transition: opacity 0.15s; }
 .viewer-fullscreen .viewer-viewport:hover .viewer-nav { opacity: 1; }
-.viewer-fullscreen .viewer-nav-fs { opacity: 0; transition: opacity 0.15s; }
-.viewer-fullscreen .viewer-viewport:hover .viewer-nav-fs { opacity: 1; }
+.viewer-fullscreen .viewer-controls { opacity: 0; transition: opacity 0.15s; }
+.viewer-fullscreen .viewer-viewport:hover .viewer-controls { opacity: 1; }
 .viewer-fullscreen .viewer-counter { opacity: 0; transition: opacity 0.15s; }
 .viewer-fullscreen .viewer-viewport:hover .viewer-counter { opacity: 1; }
 
-/* Nav hidden on mobile */
-@media (max-width: 639px) { .viewer-nav { display: none; } .viewer-nav-fs { display: none; } }
+/* Arrow nav hidden on mobile; the control panel stays available. */
+@media (max-width: 639px) { .viewer-nav { display: none; } }
 
 /* ─── Mobile layout ─── */
 @media (max-width: 639px) {
@@ -966,6 +1179,7 @@ body {
 .info-table td:first-child { color: var(--sol-text-mut); white-space: nowrap; padding-right: 14px; }
 .info-table td:last-child { color: var(--sol-text-em); word-break: break-all; }
 .info-table tr:last-child td { border-bottom: none; }
+.info-actions { display: flex; justify-content: flex-end; margin-top: 12px; }
 
 /* ─── Tags page ─── */
 .tag-list { display: flex; flex-wrap: wrap; gap: 10px; }
@@ -1005,12 +1219,18 @@ body {
 
 /* Refresh / import toaster — stacking report of scan progress + status */
 .refresh-toaster-stack {
-  position: fixed; bottom: 16px; right: 16px; z-index: 9999;
+  /* Sit clear of the media viewer's bottom info bar (and the other
+     bottom-anchored controls) so the toasts never cover those buttons. */
+  position: fixed; bottom: 110px; right: 16px; z-index: 9999;
   display: flex; flex-direction: column; gap: 8px; align-items: flex-end;
 }
 .refresh-toaster { position: static; min-width: 280px; }
 .refresh-toaster-body { display: flex; flex-direction: column; gap: 6px; flex: 1; min-width: 0; }
 .refresh-toaster-title { margin: 0; font-size: var(--fs-sm); }
+/* Keep the empty track subtle so the filled portion reads as progress. */
+.refresh-toaster .ascii-meter-cell:not(.on) { background: rgba(255, 255, 255, 0.08); }
+.refresh-toaster .ascii-meter-pct { color: var(--sol-text-em); }
+.last-refresh { color: var(--sol-text-mut); }
 
 /* ─── Transcodes page ─── */
 .transcodes-actions { display: flex; gap: 8px; margin: 8px 0 12px; }
@@ -1073,6 +1293,148 @@ body {
 
 /* Viewer topbar breadcrumb override */
 .viewer-topbar .breadcrumb-nav { margin-bottom: 0; flex: 1; }
+
+/* ─── Timeline ─── */
+.media-section { margin-bottom: 4px; }
+.media-section-head {
+  display: flex;
+  width: 100%;
+  align-items: baseline;
+  justify-content: flex-start;
+  gap: 10px;
+  height: auto;
+  margin-bottom: 10px;
+  padding: 0 0 6px;
+  border-bottom: 1px solid var(--sol-border-soft);
+  text-align: left;
+  line-height: 1.4;
+  white-space: normal;
+  color: var(--sol-text-mut);
+}
+.media-section-head:hover { color: var(--sol-text-em); border-color: var(--sol-text-mut); }
+.media-section-chevron { margin-left: 4px; color: var(--sol-text-mut); flex-shrink: 0; align-self: center; }
+.media-section-title {
+  font-size: var(--fs-md);
+  font-weight: 600;
+  color: var(--sol-text-em);
+}
+.media-section-meta {
+  margin-left: auto;
+  font-size: var(--fs-xs);
+  color: var(--sol-text-mut);
+}
+.grid-sentinel { min-height: 1px; }
+.grid-sentinel .loading-row { padding: 24px 0; }
+
+/* ─── Date range picker (Glyph design book) ─── */
+.datepicker-anchor { display: inline-flex; }
+.datepicker-trigger .cal-glyph { color: var(--sol-accent); }
+.datepicker-trigger.active { border-color: var(--sol-accent); color: var(--sol-text-em); }
+
+.datepicker-calendar {
+  position: fixed;
+  z-index: 210;
+  background: var(--sol-bg);
+  border: 1px solid var(--sol-border);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+  padding: 10px 12px;
+  min-width: 220px;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+}
+.datepicker-cal-body { display: flex; gap: 14px; }
+.datepicker-cal-panel { flex: 1; min-width: 220px; }
+.datepicker-cal-head {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--sol-border-soft);
+}
+.datepicker-cal-nav { display: flex; gap: 4px; }
+.datepicker-cal-nav:last-child { justify-content: flex-end; }
+.datepicker-cal-nav-mobile { display: none; }
+.datepicker-cal-head .cal-title {
+  font-size: var(--fs-sm);
+  color: var(--sol-text-em);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+}
+.datepicker-cal-weekdays {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  margin-bottom: 2px;
+}
+.datepicker-cal-weekdays span {
+  text-align: center;
+  font-size: var(--fs-xs);
+  color: var(--sol-text-mut);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  padding: 2px 0;
+}
+.datepicker-cal-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 1px;
+  background: var(--sol-border-soft);
+  border: 1px solid var(--sol-border-soft);
+}
+.datepicker-cal-grid .cal-cell {
+  background: var(--sol-bg);
+  text-align: center;
+  padding: 4px 0;
+  font-size: var(--fs-sm);
+  color: var(--sol-text);
+  cursor: pointer;
+  border: none;
+  font: inherit;
+  appearance: none;
+}
+.datepicker-cal-grid .cal-cell:hover { background: var(--sol-surface); }
+.datepicker-cal-grid .cal-cell.empty {
+  background: var(--sol-dim);
+  color: var(--sol-text-mut);
+  cursor: default;
+}
+.datepicker-cal-grid .cal-cell.empty:hover { background: var(--sol-dim); }
+.datepicker-cal-grid .cal-cell.today { color: var(--sol-accent); font-weight: 700; }
+.datepicker-cal-grid .cal-cell.range-start,
+.datepicker-cal-grid .cal-cell.range-end {
+  background: var(--sol-accent);
+  color: var(--sol-bg);
+}
+.datepicker-cal-grid .cal-cell.range-start:hover,
+.datepicker-cal-grid .cal-cell.range-end:hover { background: var(--sol-accent); }
+.datepicker-cal-grid .cal-cell.in-range {
+  background: var(--sol-accent-bg);
+  color: var(--sol-text-em);
+}
+.datepicker-cal-grid .cal-cell.in-range:hover { background: var(--sol-accent-bg); }
+.datepicker-cal-grid .cal-cell.other { color: var(--sol-text-mut); }
+
+.datepicker-cal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--sol-border-soft);
+}
+.datepicker-cal-hint { font-size: var(--fs-xs); color: var(--sol-text-mut); }
+
+@media (max-width: 560px) {
+  .datepicker-calendar { left: 8px; right: 8px; min-width: 0; }
+  .datepicker-cal-body { gap: 0; }
+  .datepicker-cal-body > .datepicker-cal-panel:last-child { display: none; }
+  .datepicker-cal-panel { min-width: 0; }
+  .datepicker-cal-nav-mobile { display: inline-flex; }
+}
 
 /* ─── Error boundary ─── */
 .error-boundary {
