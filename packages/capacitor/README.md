@@ -41,7 +41,8 @@ API call, media/stream/thumb URL, and SSE connection.
 ## Prerequisites
 
 - Node 22+ / pnpm 10+
-- For Android: Android Studio + an Android SDK
+- For Android: Android Studio, or the Android command-line tools plus JDK 21
+  (`compileSdkVersion`/`targetSdkVersion` 35)
 - For iOS: macOS + Xcode
 
 ## Add the native platforms (once)
@@ -51,9 +52,14 @@ These are platform-specific and need native tooling, so they are generated
 locally and not committed:
 
 ```sh
-cd packages/capacitor
-pnpm build && npx cap add android && npx cap add ios
+pnpm --filter @photo-quest/web build
+pnpm --filter @photo-quest/capacitor exec cap add android
+pnpm --filter @photo-quest/capacitor exec cap add ios
 ```
+
+Gradle needs JDK 21 as its JDK (`JAVA_HOME`); Android Studio 2026.x bundles
+Java 25, which Capacitor's Gradle 8.11 rejects, so set **Gradle JDK** to the
+JDK 21 install if you open the generated project in Studio.
 
 ## Build / sync
 
