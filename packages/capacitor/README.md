@@ -146,14 +146,15 @@ most changes are web assets. Two delivery paths:
   runtime, so the app keeps working on a network with no internet access.
 - **Live Update:** a plugin downloads a new web bundle (not native code) at
   startup. `@capacitor/live-updates` is tied to Ionic Appflow (commercial);
-  Capgo provides an open-source, self-hostable alternative. Apple's App Store
-  guideline 3.3.2 and Google Play's policy allow bundle updates within limits,
-  and a store listing is still required. The server address and media never
-  move.
+  Capgo provides an open-source, self-hostable alternative. For builds
+  distributed through a store, App Store guideline 3.3.2 and Play policy allow
+  bundle updates within limits; a sideloaded APK is not bound by those policies
+  and needs no listing. The server address and media never move.
 
 Ship app releases until web-only fixes need a faster path: the shell and assets
 are small, and releases keep the install offline-capable. If Live Update is
-adopted, pin the channel, sign bundles, and keep the last known-good one.
+adopted, pin the channel, sign bundles where the plugin supports it, and keep
+the last known-good one.
 
 ## Alternative: PWA over a private HTTPS origin
 
