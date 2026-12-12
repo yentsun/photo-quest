@@ -126,8 +126,9 @@ pnpm --filter @photo-quest/capacitor release:android:aab   # AAB for Play
 ```
 
 Outputs: `android/app/build/outputs/apk/release/app-release-signed.apk` and
-`android/app/build/outputs/bundle/release/app-release.aab`. The APK is signed
-with `apksigner` (v2/v3 schemes), which target SDK 30+ requires.
+`android/app/build/outputs/bundle/release/app-release-signed.aab`. APKs are
+signed with `apksigner` (v2/v3, required by target SDK 30+); bundles are JARs
+and use `jarsigner`.
 
 ## Android from the command line (no Android Studio)
 
