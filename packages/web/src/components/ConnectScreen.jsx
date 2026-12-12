@@ -1,7 +1,8 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import config from '@photo-quest/shared/config.defaults';
 import { setApiBase } from '../config/apiBase.js';
-import { getKnownServers, addKnownServer, currentServerUrl, fetchServerNetwork } from '../services/serverPool.js';
+import { getKnownServers, getActiveServer, addKnownServer, setActiveServer, currentServerUrl, fetchServerNetwork, normalizeServerUrl } from '../services/serverPool.js';
+import { parseServerAddress } from '../utils/serverAddress.js';
 import { Button, Icon, Input, Modal } from './ui/index.js';
 
 /* The server's port is a constant, documented identity. In a bundled/static
@@ -19,16 +20,6 @@ function isNativeApp() {
   return typeof window !== 'undefined' && !!window.Capacitor?.isNativePlatform?.();
 }
 
-function normalize(url) {
-  if (!url) return null;
-  try {
-    const u = new URL(url);
-    return `${u.origin}/`;
-  } catch {
-    return null;
-  }
-}
-
 /** Resolve the /network payload for a candidate base, or null if unreachable
  *  or not actually a Photo Quest server. */
 async function fetchNetworkFor(base) {
@@ -38,12 +29,21 @@ async function fetchNetworkFor(base) {
 export default function ConnectScreen({ onConnected }) {
   const [candidates, setCandidates] = useState([]);
   const [reachable, setReachable] = useState([]);
-  const [manual, setManual] = useState('');
+  /* Prefill the manual entry with the server we last connected to (or, before
+     the first successful connect, the most recently learned address), so a
+     changed network only needs an edit rather than retyping the address. */
+  const [manual, setManual] = useState(() => {
+    const known = getKnownServers();
+    return getActiveServer() ?? known[known.length - 1] ?? '';
+  });
   const [selected, setSelected] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const [showManual, setShowManual] = useState(false);
   const [testing, setTesting] = useState(null);
+  /* First launch in the native shell has nothing to probe, so open the address
+     entry proactively instead of making the user find the button. */
+  const prompted = useRef(false);
 
   /* Gather candidate servers: the current origin (that served this page), any
      known servers, the page host on the server port, and — from any server that
@@ -53,14 +53,14 @@ export default function ConnectScreen({ onConnected }) {
     const list = [];
     const seen = new Set();
     const push = (url) => {
-      const n = normalize(url);
+      const n = normalizeServerUrl(url);
       if (n && !seen.has(n)) { seen.add(n); list.push(n); }
     };
 
     /* Addresses remembered from earlier sessions. An entry here is only a hint:
        it may no longer be running (or may be a UI origin the old client wrongly
        recorded), so it is listed only when it actually answers. */
-    const remembered = new Set(getKnownServers().map(normalize).filter(Boolean));
+    const remembered = new Set(getKnownServers().map(normalizeServerUrl).filter(Boolean));
 
     push(currentServerUrl());
     for (const s of remembered) push(s);
@@ -93,6 +93,10 @@ export default function ConnectScreen({ onConnected }) {
     setCandidates(ordered);
     setReachable(up);
     setSelected(ordered[0] ?? null);
+    if (isNativeApp() && up.length === 0 && !prompted.current) {
+      prompted.current = true;
+      setShowManual(true);
+    }
   }, []);
 
   useEffect(() => { refreshCandidates(); }, [refreshCandidates]);
@@ -104,6 +108,7 @@ export default function ConnectScreen({ onConnected }) {
     try {
       const net = await fetchNetworkFor(url);
       if (!net) throw new Error('No server responded at that address');
+      setActiveServer(url);
       addKnownServer(url);
       /* Seed the pool with every address the server advertises. */
       if (net.local) addKnownServer(net.local);
@@ -121,8 +126,8 @@ export default function ConnectScreen({ onConnected }) {
 
   const handleManualSubmit = async (e) => {
     e.preventDefault();
-    const url = normalize(manual);
-    if (!url) { setError('Enter a full URL like http://192.168.1.50:7837'); return; }
+    const url = parseServerAddress(manual, SERVER_PORT);
+    if (!url) { setError(`Enter the server address, e.g. 192.168.1.50 or http://192.168.1.50:${SERVER_PORT}`); return; }
     await handleConnect(url);
   };
 
@@ -181,10 +186,14 @@ export default function ConnectScreen({ onConnected }) {
         <form onSubmit={handleManualSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <Input
             autoFocus
-            placeholder="http://192.168.1.50:7837"
+            placeholder="192.168.1.50"
             value={manual}
             onChange={(e) => setManual(e.target.value)}
           />
+          <p className="text-mut" style={{ fontSize: 'var(--fs-sm)' }}>
+            Plain addresses default to port {SERVER_PORT}. Use the address shown
+            under the QR code in the desktop sidebar.
+          </p>
           {error && <p className="connect-error">{error}</p>}
           <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
             <Button variant="ghost" type="button" onClick={() => setShowManual(false)}>Cancel</Button>
