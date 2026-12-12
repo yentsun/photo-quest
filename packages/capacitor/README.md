@@ -88,6 +88,47 @@ pnpm --filter @photo-quest/capacitor open:ios
 pnpm --filter @photo-quest/capacitor build:android   # or build:ios
 ```
 
+## Signed release build
+
+Icons and splash come from `packages/capacitor/assets/` (`icon-only.png`
+1024×1024, `splash.png` 2732×2732). Generate the native resources after adding
+the Android project or changing the artwork:
+
+```sh
+pnpm --filter @photo-quest/capacitor assets
+```
+
+Create the signing key once (it is git-ignored; back it up — losing it prevents
+installing updates over an existing app):
+
+```sh
+keytool -genkeypair -keystore packages/capacitor/release.keystore \
+  -alias photoquest -keyalg RSA -keysize 4096 -validity 10000 \
+  -dname "CN=Photo Quest"
+```
+
+Then create `packages/capacitor/keystore.properties` (git-ignored):
+
+```properties
+storeFile=release.keystore
+storePassword=…
+keyAlias=photoquest
+keyPassword=…
+```
+
+Build a signed package (the script rebuilds the web assets, runs `cap sync`, and
+passes the signing material to `cap build`; the CLI exposes the password in the
+process arguments while it runs):
+
+```sh
+pnpm --filter @photo-quest/capacitor release:android       # APK
+pnpm --filter @photo-quest/capacitor release:android:aab   # AAB for Play
+```
+
+Outputs: `android/app/build/outputs/apk/release/app-release-signed.apk` and
+`android/app/build/outputs/bundle/release/app-release.aab`. The APK is signed
+with `apksigner` (v2/v3 schemes), which target SDK 30+ requires.
+
 ## Android from the command line (no Android Studio)
 
 The debug APK builds with the Android command-line tools alone. Versions used

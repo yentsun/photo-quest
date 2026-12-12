@@ -52,3 +52,7 @@ test-*.txt
 packages/capacitor/android/
 packages/capacitor/ios/
 
+# Android release signing material
+packages/capacitor/release.keystore
+packages/capacitor/keystore.properties
+
