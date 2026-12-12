@@ -87,3 +87,58 @@ pnpm --filter @photo-quest/capacitor open:ios
 ```sh
 pnpm --filter @photo-quest/capacitor build:android   # or build:ios
 ```
+
+## Android from the command line (no Android Studio)
+
+The debug APK builds with the Android command-line tools alone. Versions used
+for the verified build:
+
+| Component | Version |
+| --- | --- |
+| Capacitor | 7.6.9 |
+| Gradle (wrapper) | 8.11.1 |
+| JDK | Microsoft OpenJDK 21 |
+| Command-line tools | 24.0 |
+| `platforms;android-35`, `build-tools;35.0.0` | compile/target SDK 35 |
+
+Install the SDK packages with the current `android` CLI (it supersedes
+`sdkmanager`; licence prompts are gone):
+
+```sh
+android sdk install platform-tools
+android sdk install platforms/android-35
+android sdk install build-tools/35.0.0
+```
+
+Point `JAVA_HOME` at JDK 21, build, and sideload:
+
+```sh
+pnpm --filter @photo-quest/web build
+pnpm --filter @photo-quest/capacitor exec cap sync
+packages/capacitor/android/gradlew.bat -p packages/capacitor/android assembleDebug
+adb install -r packages/capacitor/android/app/build/outputs/apk/debug/app-debug.apk
+```
+
+Samsung devices on One UI 6.1+ may ship **Auto Blocker**, which rejects the
+sideload: turn it off under Settings → Security and privacy before
+`adb install`, and back on after.
+
+### Testing without a reachable LAN
+
+`adb reverse` maps the phone's `localhost:<port>` to the server over USB, so the
+app and the API can be exercised on a network with client isolation:
+
+```sh
+adb reverse tcp:7837 tcp:7837
+```
+
+Then connect to `http://localhost:7837` in the app. Remove the mapping with
+`adb reverse --remove-all`. This proves the WebView and API wiring, not LAN
+reachability — retest over a normal network before calling LAN support verified.
+
+## Known limitations
+
+- First launch in the native shell probes only `localhost:<port>` (the WebView
+  origin), so the server's LAN address must be entered manually the first time.
+- Guest/public Wi-Fi with client isolation drops phone → server TCP; use a
+  trusted network or WireGuard.
