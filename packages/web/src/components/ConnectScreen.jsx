@@ -191,8 +191,8 @@ export default function ConnectScreen({ onConnected }) {
             onChange={(e) => setManual(e.target.value)}
           />
           <p className="text-mut" style={{ fontSize: 'var(--fs-sm)' }}>
-            Port defaults to {SERVER_PORT}. Use the address shown under the QR
-            code in the desktop sidebar.
+            Plain addresses default to port {SERVER_PORT}. Use the address shown
+            under the QR code in the desktop sidebar.
           </p>
           {error && <p className="connect-error">{error}</p>}
           <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
