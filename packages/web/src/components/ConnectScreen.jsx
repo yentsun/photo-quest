@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import config from '@photo-quest/shared/config.defaults';
 import { setApiBase } from '../config/apiBase.js';
-import { getKnownServers, addKnownServer, currentServerUrl, fetchServerNetwork, normalizeServerUrl } from '../services/serverPool.js';
+import { getKnownServers, getActiveServer, addKnownServer, setActiveServer, currentServerUrl, fetchServerNetwork, normalizeServerUrl } from '../services/serverPool.js';
 import { parseServerAddress } from '../utils/serverAddress.js';
 import { Button, Icon, Input, Modal } from './ui/index.js';
 
@@ -20,9 +20,6 @@ function isNativeApp() {
   return typeof window !== 'undefined' && !!window.Capacitor?.isNativePlatform?.();
 }
 
-/* Normalizing and probing a candidate base use the same rules everywhere. */
-const normalize = normalizeServerUrl;
-
 /** Resolve the /network payload for a candidate base, or null if unreachable
  *  or not actually a Photo Quest server. */
 async function fetchNetworkFor(base) {
@@ -32,11 +29,12 @@ async function fetchNetworkFor(base) {
 export default function ConnectScreen({ onConnected }) {
   const [candidates, setCandidates] = useState([]);
   const [reachable, setReachable] = useState([]);
-  /* Prefill the manual entry with the last server we used, so a changed network
-     only needs an edit rather than retyping the address. */
+  /* Prefill the manual entry with the server we last connected to (or, before
+     the first successful connect, the most recently learned address), so a
+     changed network only needs an edit rather than retyping the address. */
   const [manual, setManual] = useState(() => {
     const known = getKnownServers();
-    return known[known.length - 1] ?? '';
+    return getActiveServer() ?? known[known.length - 1] ?? '';
   });
   const [selected, setSelected] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -55,14 +53,14 @@ export default function ConnectScreen({ onConnected }) {
     const list = [];
     const seen = new Set();
     const push = (url) => {
-      const n = normalize(url);
+      const n = normalizeServerUrl(url);
       if (n && !seen.has(n)) { seen.add(n); list.push(n); }
     };
 
     /* Addresses remembered from earlier sessions. An entry here is only a hint:
        it may no longer be running (or may be a UI origin the old client wrongly
        recorded), so it is listed only when it actually answers. */
-    const remembered = new Set(getKnownServers().map(normalize).filter(Boolean));
+    const remembered = new Set(getKnownServers().map(normalizeServerUrl).filter(Boolean));
 
     push(currentServerUrl());
     for (const s of remembered) push(s);
@@ -110,6 +108,7 @@ export default function ConnectScreen({ onConnected }) {
     try {
       const net = await fetchNetworkFor(url);
       if (!net) throw new Error('No server responded at that address');
+      setActiveServer(url);
       addKnownServer(url);
       /* Seed the pool with every address the server advertises. */
       if (net.local) addKnownServer(net.local);

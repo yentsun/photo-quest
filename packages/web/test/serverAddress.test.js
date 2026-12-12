@@ -13,7 +13,18 @@ test('parseServerAddress', async (t) => {
 
   await t.test('keeps an explicit port and scheme', (t) => {
     t.assert.strictEqual(parseServerAddress('192.168.1.50:9000', 7837), 'http://192.168.1.50:9000/');
-    t.assert.strictEqual(parseServerAddress('https://home.example', 7837), 'https://home.example:7837/');
+    t.assert.strictEqual(parseServerAddress('https://home.example:8443', 7837), 'https://home.example:8443/');
+  });
+
+  await t.test('never adds the plain port to HTTPS or overrides a named port', (t) => {
+    t.assert.strictEqual(parseServerAddress('https://home.example', 7837), 'https://home.example/');
+    t.assert.strictEqual(parseServerAddress('https://home.example:443', 7837), 'https://home.example/');
+    t.assert.strictEqual(parseServerAddress('http://192.168.1.50:80', 7837), 'http://192.168.1.50/');
+  });
+
+  await t.test('handles IPv6 hosts', (t) => {
+    t.assert.strictEqual(parseServerAddress('[::1]', 7837), 'http://[::1]:7837/');
+    t.assert.strictEqual(parseServerAddress('[::1]:9000', 7837), 'http://[::1]:9000/');
   });
 
   await t.test('drops path, query and hash', (t) => {
