@@ -12,6 +12,7 @@ import { getMediaUrl, getImageUrl, downloadMedia, fetchMediaById, fetchMedia, fe
 import { useJobProgress } from '../../contexts/JobProgressContext.jsx';
 import { idbGetMediaById, idbGetMedia } from '../../services/idb.js';
 import { getPageCache } from '../../utils/pageCache.js';
+import { resolveApiUrl } from '../../config/apiBase.js';
 import { isVideoControlPress } from '../../utils/mediaMagnifier.js';
 import { readSavedSpeed, nextSpeed, saveSpeed } from '../../utils/playbackSpeed.js';
 import useMediaMagnifier from '../../hooks/useMediaMagnifier.js';
@@ -844,7 +845,7 @@ export default function MediaPage() {
   useEffect(() => {
     if (!showInfo || !item) return;
     setFileStatus(null);
-    fetch(`/media/${item.id}/status`)
+    fetch(resolveApiUrl(`/media/${item.id}/status`))
       .then(r => r.json())
       .then(setFileStatus)
       .catch(() => setFileStatus({ ok: false, error: 'Could not check status' }));

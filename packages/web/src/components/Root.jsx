@@ -7,6 +7,7 @@ import { useScan } from '../contexts/ScanContext.jsx';
 import { useJobs, useJobProgressUpdater } from '../contexts/JobProgressContext.jsx';
 import { fetchJobs, cancelScan, purgeMedia } from '../utils/api.js';
 import { discoverServer, redirectToServer } from '../services/serverPool.js';
+import { resolveApiUrl } from '../config/apiBase.js';
 import { JOB_STATUS } from '@photo-quest/shared';
 
 /**
@@ -61,7 +62,7 @@ function RefreshToaster() {
 
   const syncFromServer = useCallback(() => {
     const knownAtStart = new Set(Object.keys(scansRef.current));
-    fetch('/scans')
+    fetch(resolveApiUrl('/scans'))
       .then(r => r.json())
       .then(list => {
         const active = new Map();
@@ -124,7 +125,7 @@ function RefreshToaster() {
     const connect = () => {
       if (destroyed) return;
       syncFromServer();
-      es = new EventSource('/jobs/events');
+      es = new EventSource(resolveApiUrl('/jobs/events'));
 
       es.onmessage = (event) => {
         try {

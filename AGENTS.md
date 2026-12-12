@@ -17,7 +17,8 @@ This file provides guidance to coding agents when working with code in this repo
 
 - `pnpm install` — Install all workspace dependencies
 - `pnpm dev` — Run all packages (web + server + worker) in parallel
-- `pnpm dev:web` — Vite dev server (port from `config.webappPort`)
+- `pnpm dev:web` — Build the web app and serve `dist` statically with **no API proxy** (port from `config.webappPort`); the app must connect to the server via the Connect screen
+- `pnpm --filter @photo-quest/web dev` — Vite dev server (HMR, proxies the API — the app is same-origin)
 - `pnpm dev:server` — Node HTTP server (port from `config.serverPort`)
 - `pnpm dev:worker` — Worker process
 - `pnpm build` — Production build of web package
@@ -65,7 +66,7 @@ Stdio MCP server that exposes the HTTP API as tools (media search, tags, folders
 
 ## Releasing
 
-- Bump the `version` field in all 6 `package.json` files (root, web, server, shared, mcp, electron) to the new version.
+- Bump the `version` field in all 7 `package.json` files (root, web, server, shared, mcp, electron, capacitor) to the new version.
 - Update the changelog in `docs/` with change notes.
 - Commit with the version number as the message (e.g. `0.6.0`), push to master.
 - Create an annotated tag `v<version>` (e.g. `git tag -a v0.6.0 -m "0.6.0"`), push the tag.

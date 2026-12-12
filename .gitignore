@@ -47,3 +47,8 @@ test-*.txt
 
 # Playwright browser test artifacts
 .playwright-mcp/
+
+# Capacitor native projects (generated locally with `cap add`)
+packages/capacitor/android/
+packages/capacitor/ios/
+
