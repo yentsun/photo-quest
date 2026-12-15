@@ -91,11 +91,12 @@ pnpm --filter @photo-quest/capacitor build:android   # or build:ios
 ## Signed release build
 
 Icons and splash come from `packages/capacitor/assets/`: `icon-only.png`
-512×512 and `splash.png` 2732×2732. Android generates no bitmap larger than
-432×432, so these sources are never upscaled; if iOS assets are ever added,
-the 1024×1024 AppIcon needs a bigger `icon-only.png`. The signed release
-script regenerates the native resources on every build; for debug builds run
-it by hand after adding the Android project or changing the artwork:
+512×512 and `splash.png` 2732×2732. The largest generated icon is 432×432
+and the largest splash drawable 1280×720, so neither source is upscaled; if
+iOS assets are ever added, the 1024×1024 AppIcon needs a bigger
+`icon-only.png`. The signed release script regenerates the native resources
+on every build; for debug builds run it by hand after adding the Android
+project or changing the artwork:
 
 ```sh
 pnpm --filter @photo-quest/capacitor assets

@@ -96,6 +96,10 @@ if (!existsSync(androidDir)) {
    bumping the app version is the only step. */
 const gradlePath = path.join(androidDir, 'app', 'build.gradle');
 const { version: appVersion } = JSON.parse(readFileSync(path.join(pkgDir, 'package.json'), 'utf8'));
+if (!appVersion) {
+  console.error('packages/capacitor/package.json has no "version" to derive the versionCode from.');
+  process.exit(1);
+}
 const [vMajor, vMinor, vPatch] = appVersion.split('-')[0].split('.').map(Number);
 if (![vMajor, vMinor, vPatch].every(Number.isInteger) || vMinor >= 100 || vPatch >= 100) {
   console.error(`Cannot derive versionCode from "${appVersion}" (need MAJOR.MINOR.PATCH with MINOR and PATCH below 100).`);
@@ -137,6 +141,8 @@ if (type === 'APK' && !existsSync(cli)) {
   process.exit(1);
 }
 
+/* No product flavor is configured; adding one changes these paths — the
+   Capacitor CLI nests flavor output directories and file names. */
 const output = type === 'AAB'
   ? path.join(pkgDir, 'android', 'app', 'build', 'outputs', 'bundle', 'release', 'app-release-signed.aab')
   : path.join(pkgDir, 'android', 'app', 'build', 'outputs', 'apk', 'release', 'app-release-signed.apk');
