@@ -156,19 +156,15 @@ are small, and releases keep the install offline-capable. If Live Update is
 adopted, pin the channel, sign bundles where the plugin supports it, and keep
 the last known-good one.
 
-## Alternative: PWA over a private HTTPS origin
+## Why not a private-origin PWA
 
-A browser PWA needs a trusted HTTPS origin, which the wrapper avoids. If a
-browser install is still wanted, put a private origin in front of the same
-server (same-origin, so no CORS or client rewrite):
-
-- **Tailscale:** enable HTTPS certificates for the tailnet and use the MagicDNS
-  name (`https://machine.<tailnet>.ts.net`).
-- **WireGuard + a domain:** issue a DNS-01 certificate and push the private IP
-  through the tunnel's DNS.
-
-Android only offers a PWA install from a trusted HTTPS origin; iOS "Add to Home
-Screen" works over HTTP, but its service worker needs HTTPS.
+Outside `localhost`, Chrome offers a PWA install only from a trusted HTTPS
+origin, so a private-origin PWA means putting a TLS terminator in front of the
+server — Tailscale HTTPS, WireGuard + DNS-01, and similar — and serving the
+whole app through it. This project does not run or front TLS for the
+plain-HTTP server, so that path is not supported. Desktop stays installable at
+`http://localhost` (see `packages/electron/README.md`); the wrapper is the
+mobile install path.
 
 ## Known limitations
 
