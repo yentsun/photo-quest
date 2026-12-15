@@ -1486,6 +1486,12 @@ body {
 .connect-item-offline { margin-left: auto; flex-shrink: 0; font-size: var(--fs-xs); color: var(--sol-text-mut); }
 .connect-error { color: var(--sol-red); font-size: var(--fs-sm); text-align: center; }
 .connect-actions { display: flex; flex-direction: column; gap: 10px; width: 100%; }
+.qr-scanner { display: flex; flex-direction: column; align-items: center; gap: 12px; }
+.qr-video {
+  width: 100%; max-width: 320px; aspect-ratio: 1 / 1;
+  object-fit: cover; background: #000;
+  border: 1px solid var(--sol-border); border-radius: 10px;
+}
 
 /* ─── Connections modal ─── */
 .connections-section { display: flex; flex-direction: column; gap: 12px; }

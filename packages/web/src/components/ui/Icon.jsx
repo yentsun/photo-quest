@@ -36,6 +36,7 @@ const paths = {
   kebab: { d: 'M10.5 5a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0 -3 0zM10.5 12a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0 -3 0zM10.5 19a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0 -3 0z', fill: true },
   plus: { d: 'M12 4v16m8-8H4', stroke: true },
   connect: { d: 'M9 3v6l3 4 3-4V3M7 3h10M5 21h14M9 21v-4a3 3 0 016 0v4', stroke: true },
+  qr: { d: 'M4 4h6v6H4V4zm10 0h6v6h-6V4zM4 14h6v6H4v-6zm10 0h3v3h-3v-3zm5 5h1M14 19h3m2-5h1v3', stroke: true },
 };
 
 /**

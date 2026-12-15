@@ -34,9 +34,11 @@ populates with every reachable address:
 ```
 
 On first launch (no server configured) the app shows a **Connect** screen that
-offers local / LAN / WireGuard addresses from `/network`, plus manual input. The
-chosen base is persisted (`photoquest.apiBase` in localStorage) and used by every
-API call, media/stream/thumb URL, and SSE connection.
+lists saved servers and reachable addresses from `/network`, offers **Scan QR
+code** (reads the QR in the desktop sidebar) and manual input. The chosen base
+is persisted (`photoquest.apiBase` in localStorage) and used by every API call,
+media/stream/thumb URL, and SSE connection. QR scanning needs the camera; `sync`
+adds the `CAMERA` permission to the generated Android manifest automatically.
 
 ## Prerequisites
 
@@ -181,8 +183,7 @@ android sdk install build-tools/35.0.0
 Point `JAVA_HOME` at JDK 21, build, and sideload:
 
 ```sh
-pnpm --filter @photo-quest/web build
-pnpm --filter @photo-quest/capacitor exec cap sync
+pnpm --filter @photo-quest/capacitor sync
 packages/capacitor/android/gradlew.bat -p packages/capacitor/android assembleDebug
 adb install -r packages/capacitor/android/app/build/outputs/apk/debug/app-debug.apk
 ```
