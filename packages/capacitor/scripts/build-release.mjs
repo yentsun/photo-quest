@@ -13,7 +13,7 @@
  */
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -90,6 +90,27 @@ if (!existsSync(androidDir)) {
   console.error('The android project is missing. Run pnpm --filter @photo-quest/capacitor exec cap add android first.');
   process.exit(1);
 }
+
+/* `android/` is git-ignored and its template pins versionCode 1, but every
+   Play upload must raise it. Set both version fields from package.json, so
+   bumping the app version is the only step. */
+const gradlePath = path.join(androidDir, 'app', 'build.gradle');
+const { version: appVersion } = JSON.parse(readFileSync(path.join(pkgDir, 'package.json'), 'utf8'));
+const [vMajor, vMinor, vPatch] = appVersion.split('-')[0].split('.').map(Number);
+if (![vMajor, vMinor, vPatch].every(Number.isInteger) || vMinor >= 100 || vPatch >= 100) {
+  console.error(`Cannot derive versionCode from "${appVersion}" (need MAJOR.MINOR.PATCH with MINOR and PATCH below 100).`);
+  process.exit(1);
+}
+const versionCode = vMajor * 10000 + vMinor * 100 + vPatch;
+const gradle = readFileSync(gradlePath, 'utf8').replace(
+  /(versionCode\s+)\d+|versionName\s+"[^"]*"/g,
+  (match) => (match.startsWith('versionCode') ? `versionCode ${versionCode}` : `versionName "${appVersion}"`),
+);
+if (!gradle.includes(`versionCode ${versionCode}`) || !gradle.includes(`versionName "${appVersion}"`)) {
+  console.error('Could not set versionCode/versionName in android/app/build.gradle — the template layout changed.');
+  process.exit(1);
+}
+writeFileSync(gradlePath, gradle);
 
 /* Regenerate the native icon and splash resources from the committed
    artwork, so a freshly generated android project never ships the default

@@ -147,7 +147,11 @@ an installed debug app — uninstall it first (`adb uninstall com.photoquest.app
 The Samsung Auto Blocker caveat in the command-line section below applies to
 either install. The AAB is not installed directly: upload it to Play Console
 as an internal-testing release, and Play re-signs and delivers the split APKs
-under the app signing key.
+under the app signing key. Every Play upload must raise the version code, so
+bump `package.json`'s `version` before building: the release script writes
+`versionCode` (MAJOR×10000 + MINOR×100 + PATCH) and `versionName` into
+`android/app/build.gradle`, since that project is regenerated from template
+defaults.
 
 ## Android from the command line (no Android Studio)
 
