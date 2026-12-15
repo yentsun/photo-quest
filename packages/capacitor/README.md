@@ -88,6 +88,72 @@ pnpm --filter @photo-quest/capacitor open:ios
 pnpm --filter @photo-quest/capacitor build:android   # or build:ios
 ```
 
+## Signed release build
+
+Icons and splash come from `packages/capacitor/assets/`: `icon-only.png`
+512×512 and `splash.png` 2732×2732. The largest generated icon is 432×432
+and the largest splash drawable 1280×720, so neither source is upscaled; if
+iOS assets are ever added, the 1024×1024 AppIcon needs a bigger
+`icon-only.png`. The signed release script regenerates the native resources
+on every build; for debug builds run it by hand after adding the Android
+project or changing the artwork:
+
+```sh
+pnpm --filter @photo-quest/capacitor assets
+```
+
+Create the signing key once (it is git-ignored; back it up — losing it prevents
+installing updates over an existing app). Google Play requires the upload
+certificate subject to carry all six of `CN`, `OU`, `O`, `L`, `ST`, `C`:
+
+```sh
+keytool -genkeypair -keystore packages/capacitor/release.keystore \
+  -alias photoquest -keyalg RSA -keysize 4096 -validity 10000 \
+  -dname "CN=Photo Quest, OU=Photo Quest, O=Photo Quest, L=City, ST=State, C=US"
+```
+
+Then create `packages/capacitor/keystore.properties` (git-ignored):
+
+```properties
+storeFile=release.keystore
+storePassword=…
+keyAlias=photoquest
+keyPassword=…
+```
+
+Build a signed package (the script regenerates the icons and splash, rebuilds
+the web assets, runs `cap sync`, and spawns the signer without a shell; the
+passwords appear in the spawned process arguments while it runs):
+
+```sh
+pnpm --filter @photo-quest/capacitor release:android       # APK
+pnpm --filter @photo-quest/capacitor release:android:aab   # AAB for Play
+```
+
+Outputs: `android/app/build/outputs/apk/release/app-release-signed.apk` and
+`android/app/build/outputs/bundle/release/app-release-signed.aab`. APKs are
+built and signed by `cap build` through `apksigner` (v2/v3, required by target
+SDK 30+). Bundles are built with Gradle and signed by the script with
+`jarsigner -sigalg SHA256withRSA -digestalg SHA-256`, because `cap build`
+would jar-sign them with SHA-1, which Google Play rejects.
+
+### Install and distribute
+
+```sh
+adb install -r packages/capacitor/android/app/build/outputs/apk/release/app-release-signed.apk
+```
+
+Debug builds are signed with a different key, so a release APK cannot update
+an installed debug app — uninstall it first (`adb uninstall com.photoquest.app`).
+The Samsung Auto Blocker caveat in the command-line section below applies to
+either install. The AAB is not installed directly: upload it to Play Console
+as an internal-testing release, and Play re-signs and delivers the split APKs
+under the app signing key. Every Play upload must raise the version code, so
+bump `package.json`'s `version` before building: the release script writes
+`versionCode` (MAJOR×10000 + MINOR×100 + PATCH) and `versionName` into
+`android/app/build.gradle`, since that project is regenerated from template
+defaults.
+
 ## Android from the command line (no Android Studio)
 
 The debug APK builds with the Android command-line tools alone. Versions used
