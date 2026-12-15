@@ -136,6 +136,19 @@ SDK 30+). Bundles are built with Gradle and signed by the script with
 `jarsigner -sigalg SHA256withRSA -digestalg SHA-256`, because `cap build`
 would jar-sign them with SHA-1, which Google Play rejects.
 
+### Install and distribute
+
+```sh
+adb install -r packages/capacitor/android/app/build/outputs/apk/release/app-release-signed.apk
+```
+
+Debug builds are signed with a different key, so a release APK cannot update
+an installed debug app — uninstall it first (`adb uninstall com.photoquest.app`).
+The Samsung Auto Blocker caveat in the command-line section below applies to
+either install. The AAB is not installed directly: upload it to Play Console
+as an internal-testing release, and Play re-signs and delivers the split APKs
+under the app signing key.
+
 ## Android from the command line (no Android Studio)
 
 The debug APK builds with the Android command-line tools alone. Versions used
