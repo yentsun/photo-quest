@@ -24,14 +24,25 @@ if (type !== 'APK' && type !== 'AAB') {
   process.exit(1);
 }
 
-/* APKs need apksigner (v2/v3, required by target SDK 30+); bundles are JARs
-   and must go through jarsigner instead. */
-const signer = type === 'AAB' ? 'jarsigner' : 'apksigner';
+/* APKs sign through the Capacitor CLI's apksigner path (v2/v3, required by
+   target SDK 30+). AABs must not: the CLI hard-codes jarsigner with SHA-1,
+   which Google Play now rejects, so the bundle is signed below with SHA-256. */
 
-/* The Android SDK does not put build-tools on PATH, and `cap build` looks
-   there for apksigner. Prepend the newest installed build-tools directory. */
-const sdk = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT;
+/* jarsigner lives in the JDK; Gradle also needs JAVA_HOME, so prepend its
+   bin directory before the check below. */
+const javaBin = process.env.JAVA_HOME ? path.join(process.env.JAVA_HOME, 'bin') : null;
+if (javaBin && existsSync(javaBin)) {
+  process.env.PATH = `${javaBin}${path.delimiter}${process.env.PATH}`;
+}
+
+const onPath = (name) => (process.env.PATH || '')
+  .split(path.delimiter)
+  .some((dir) => dir && existsSync(path.join(dir, name)));
+
 if (type === 'APK') {
+  /* The Android SDK does not put build-tools on PATH, and `cap build` looks
+     there for apksigner. Prepend the newest installed build-tools directory. */
+  const sdk = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT;
   const apksignerName = process.platform === 'win32' ? 'apksigner.bat' : 'apksigner';
   const buildTools = sdk ? path.join(sdk, 'build-tools') : null;
   const apksignerDirs = buildTools && existsSync(buildTools)
@@ -44,13 +55,9 @@ if (type === 'APK') {
     process.exit(1);
   }
   process.env.PATH = `${path.join(buildTools, apksignerDirs[0])}${path.delimiter}${process.env.PATH}`;
-}
-
-/* jarsigner lives in the JDK; Gradle also needs JAVA_HOME, but make sure the
-   signing step can resolve jarsigner from a plain shell. */
-const javaBin = process.env.JAVA_HOME ? path.join(process.env.JAVA_HOME, 'bin') : null;
-if (javaBin && existsSync(javaBin)) {
-  process.env.PATH = `${javaBin}${path.delimiter}${process.env.PATH}`;
+} else if (!onPath(process.platform === 'win32' ? 'jarsigner.exe' : 'jarsigner')) {
+  console.error('jarsigner not found. Set JAVA_HOME to a JDK 21 install or add its bin directory to PATH.');
+  process.exit(1);
 }
 
 const propsPath = path.join(pkgDir, 'keystore.properties');
@@ -78,6 +85,23 @@ if (missing.length) {
 
 const keystore = path.resolve(pkgDir, props.storeFile);
 
+const androidDir = path.join(pkgDir, 'android');
+if (!existsSync(androidDir)) {
+  console.error('The android project is missing. Run pnpm --filter @photo-quest/capacitor exec cap add android first.');
+  process.exit(1);
+}
+
+/* Regenerate the native icon and splash resources from the committed
+   artwork, so a freshly generated android project never ships the default
+   Capacitor icon. */
+const assetsCli = path.join(pkgDir, 'node_modules', '@capacitor', 'assets', 'bin', 'capacitor-assets');
+if (!existsSync(assetsCli)) {
+  console.error('capacitor-assets is not installed. Run pnpm install first.');
+  process.exit(1);
+}
+const assets = spawnSync(process.execPath, [assetsCli, 'generate', '--android'], { cwd: pkgDir, stdio: 'inherit' });
+if (assets.status !== 0) process.exit(assets.status ?? 1);
+
 /* Rebuild the web assets and copy them into the native project first. Prefer
    the pnpm entry point over a shell so no arguments are re-parsed. */
 const pnpmJs = process.env.npm_execpath;
@@ -87,7 +111,7 @@ const sync = pnpmJs && /pnpm/.test(pnpmJs)
 if (sync.status !== 0) process.exit(sync.status ?? 1);
 
 const cli = path.join(pkgDir, 'node_modules', '@capacitor', 'cli', 'bin', 'capacitor');
-if (!existsSync(cli)) {
+if (type === 'APK' && !existsSync(cli)) {
   console.error('Capacitor CLI is not installed. Run pnpm install first.');
   process.exit(1);
 }
@@ -98,17 +122,44 @@ const output = type === 'AAB'
 /* A failed earlier attempt can leave a zero-byte signed file behind. */
 rmSync(output, { force: true });
 
-/* Invoke the CLI through Node, without a shell: passwords and paths must not
-   be subject to quoting or variable expansion. */
-const build = spawnSync(process.execPath, [
-  cli, 'build', 'android',
-  '--androidreleasetype', type,
-  '--signing-type', signer,
-  '--keystorepath', keystore,
-  '--keystorepass', props.storePassword,
-  '--keystorealias', props.keyAlias,
-  '--keystorealiaspass', props.keyPassword,
-], { cwd: pkgDir, stdio: 'inherit' });
-if (build.status !== 0) process.exit(build.status ?? 1);
+const runStep = (cmd, args, opts) => {
+  const step = spawnSync(cmd, args, { cwd: pkgDir, stdio: 'inherit', ...opts });
+  if (step.error) {
+    console.error(step.error.message);
+    process.exit(1);
+  }
+  if (step.status !== 0) process.exit(step.status ?? 1);
+};
+
+if (type === 'APK') {
+  /* Invoke the CLI through Node, without a shell: passwords and paths must not
+     be subject to quoting or variable expansion. */
+  runStep(process.execPath, [
+    cli, 'build', 'android',
+    '--androidreleasetype', 'APK',
+    '--signing-type', 'apksigner',
+    '--keystorepath', keystore,
+    '--keystorepass', props.storePassword,
+    '--keystorealias', props.keyAlias,
+    '--keystorealiaspass', props.keyPassword,
+  ]);
+} else {
+  /* Node refuses to spawn .bat files directly since CVE-2024-27980, so route
+     through cmd.exe. The arguments are static; nothing is re-parsed. */
+  const gradlew = process.platform === 'win32'
+    ? ['cmd.exe', ['/c', path.join(androidDir, 'gradlew.bat')]]
+    : [path.join(androidDir, 'gradlew')];
+  runStep(gradlew[0], [...gradlew[1], ':app:bundleRelease'], { cwd: androidDir });
+  runStep('jarsigner', [
+    '-keystore', keystore,
+    '-storepass', props.storePassword,
+    '-keypass', props.keyPassword,
+    '-sigalg', 'SHA256withRSA',
+    '-digestalg', 'SHA-256',
+    '-signedjar', output,
+    path.join(path.dirname(output), 'app-release.aab'),
+    props.keyAlias,
+  ]);
+}
 
 console.log(`\nSigned ${type}: ${output}`);
