@@ -158,10 +158,13 @@ the last known-good one.
 
 ## Why not a private-origin PWA
 
-This project does not run an HTTPS server or own a domain, so the browser PWA
-path is not supported: Chrome needs a trusted HTTPS origin before it offers
-install, and an HTTPS page cannot call the plain-HTTP LAN server. The wrapper is
-the install path.
+Outside `localhost`, Chrome offers a PWA install only from a trusted HTTPS
+origin, so a private-origin PWA means putting a TLS terminator in front of the
+server — Tailscale HTTPS, WireGuard + DNS-01, and similar — and serving the
+whole app through it. This project does not run or front TLS for the
+plain-HTTP server, so that path is not supported. Desktop stays installable at
+`http://localhost` (see `packages/electron/README.md`); the wrapper is the
+mobile install path.
 
 ## Known limitations
 
