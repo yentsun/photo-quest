@@ -20,15 +20,15 @@ async function setup() {
   const uploadDir = mkdtempSync(path.join(os.tmpdir(), 'pqs-upload-'));
   process.env.UPLOAD_DIR = uploadDir;
   const routes = [];
-  const scanned = [];
+  const imported = [];
   const kojo = {
     ops: {
       addHttpRoute: (config, handler) => routes.push({ ...config, handler }),
-      scanMedia: async (dir) => { scanned.push(dir); return { scanId: 7, total: 1 }; },
+      importUploadedFile: async (filePath) => { imported.push(filePath); return { scanId: 7, total: 1 }; },
     },
   };
   await endpoint_post_upload(kojo, { info() {}, error() {}, debug() {} });
-  return { uploadDir, routes, scanned };
+  return { uploadDir, routes, imported };
 }
 
 function rawReq(url, bytes, contentType = 'application/octet-stream') {
@@ -39,8 +39,8 @@ function rawReq(url, bytes, contentType = 'application/octet-stream') {
   return req;
 }
 
-test('POST /media/upload raw body saves file and scans the upload directory', async (t) => {
-  const { uploadDir, routes, scanned } = await setup();
+test('POST /media/upload raw body saves file and queues only that file for import', async (t) => {
+  const { uploadDir, routes, imported } = await setup();
   try {
     const route = routes.find(r => r.pathname === '/media/upload');
     const res = mockRes();
@@ -49,7 +49,7 @@ test('POST /media/upload raw body saves file and scans the upload directory', as
     t.assert.strictEqual(res._status, 200);
     t.assert.strictEqual(res._body.fileName, 'beach photo.jpg');
     t.assert.strictEqual(res._body.scanId, 7);
-    t.assert.strictEqual(scanned[0], uploadDir);
+    t.assert.strictEqual(imported[0], path.join(uploadDir, 'beach photo.jpg'));
     t.assert.strictEqual(readFileSync(path.join(uploadDir, 'beach photo.jpg'), 'utf8'), 'jpeg-bytes');
   } finally {
     rmSync(uploadDir, { recursive: true, force: true });

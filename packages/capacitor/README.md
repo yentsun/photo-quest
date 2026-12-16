@@ -52,9 +52,11 @@ Shared images and videos are uploaded straight from Android's content URI to
 `POST /media/upload` (raw binary stream); shared `http(s)` links are fetched by
 the app, accepted when they return an image or video, and uploaded the same
 way. The server writes them to `UPLOAD_DIR` (default `~/PhotoQuest/Uploads`)
-and scans that folder, so the items land in the library and the normal import
-progress toaster tracks them. Uploads wait in the native queue while no server
-is configured and run once the Connect screen reaches one.
+and queues only the new file for import, so the items land in the library and
+the normal progress toaster tracks them. Shared files are copied to app cache
+and the queue is persisted, so uploads wait while no server is configured and
+retry after a transient failure or process restart. Rejected items (unsupported
+shares or 4xx responses) are dropped with an error toast.
 
 iOS does not yet have a share extension; receiving shares there needs a
 separate Share Extension target.

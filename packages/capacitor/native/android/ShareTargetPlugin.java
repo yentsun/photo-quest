@@ -1,9 +1,11 @@
 package com.photoquest.app;
 
+import android.app.Activity;
 import android.content.ClipData;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.net.Uri;
 import android.provider.OpenableColumns;
@@ -15,6 +17,9 @@ import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -35,22 +40,27 @@ import java.util.regex.Pattern;
  * Receives media and links shared from other Android apps and uploads them to
  * the Photo Quest server.
  *
- * Intents are parsed in MainActivity.onNewIntent and queued here. The web layer
- * calls getPending() once the app has a configured server, then upload() per
- * item (native streaming avoids sending large files through the WebView
- * bridge), and remove() after each attempt.
+ * Intents are parsed in MainActivity.onNewIntent. Shared files are copied to
+ * app cache and the queue is persisted to SharedPreferences, so pending shares
+ * survive the system killing the process before a server is connected. The web
+ * layer calls getPending() once the app has a configured server, then upload()
+ * per item (native streaming avoids sending large files through the WebView
+ * bridge), and remove() after success or a permanent validation failure.
  */
 @CapacitorPlugin(name = "ShareTarget")
 public class ShareTargetPlugin extends Plugin {
 
     private static final String KIND_FILE = "file";
     private static final String KIND_URL = "url";
+    private static final String PREFS_NAME = "photoquest_share_queue";
+    private static final String PREFS_KEY = "pending";
     private static final Pattern URL_PATTERN = Pattern.compile("https?://[^\\s<>\"']+", Pattern.CASE_INSENSITIVE);
     private static final String SUPPORTED_EXTENSIONS =
         "jpg jpeg png gif webp bmp heic jfif mp4 mkv avi mov wmv flv webm m4v mpg mpeg 3gp ts";
 
     private static final List<ShareItem> PENDING = Collections.synchronizedList(new ArrayList<>());
     private static ShareTargetPlugin instance;
+    private static boolean loaded = false;
 
     @Override
     public void load() {
@@ -66,27 +76,61 @@ public class ShareTargetPlugin extends Plugin {
            do not import the same item again. */
         if ((intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return;
 
-        List<ShareItem> added = new ArrayList<>();
+        Context appContext = context.getApplicationContext();
+        List<ShareItem> fileItems = new ArrayList<>();
+        List<ShareItem> urlItems = new ArrayList<>();
         String intentType = intent.getType();
         List<Uri> streams = getStreamUris(intent);
         for (Uri uri : streams) {
-            addFileItem(context, uri, intentType, added);
+            addFileItem(context, uri, intentType, fileItems);
         }
-        if (added.isEmpty()) {
+        if (fileItems.isEmpty()) {
             CharSequence text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
-            addUrlItems(text, added);
+            addUrlItems(text, urlItems);
         }
-        if (added.isEmpty()) return;
+        if (fileItems.isEmpty() && urlItems.isEmpty()) return;
 
+        if (!urlItems.isEmpty()) {
+            enqueueAndNotify(appContext, urlItems);
+        }
+        if (!fileItems.isEmpty()) {
+            /* Copy content URIs off the system UI thread while the temporary
+               grant is valid, so the queue and cached files survive process
+               death and can be opened after the source activity is gone. */
+            new Thread(() -> {
+                List<ShareItem> ready = new ArrayList<>();
+                for (ShareItem item : fileItems) {
+                    try {
+                        ready.add(item.withUri(copyToCache(appContext, item)));
+                    } catch (Exception err) {
+                        /* Keep the original URI as a fallback; uploading may
+                           still work while the activity's grant is alive. */
+                        ready.add(item);
+                    }
+                }
+                enqueueAndNotify(appContext, ready);
+            }).start();
+        }
+    }
+
+    private static void enqueueAndNotify(Context context, List<ShareItem> items) {
+        if (items.isEmpty()) return;
         synchronized (PENDING) {
-            PENDING.addAll(added);
+            ensureLoadedLocked(context);
+            PENDING.addAll(items);
+            persistLocked(context);
         }
+        notifyPending(items.size());
+    }
+
+    private static void notifyPending(int count) {
         ShareTargetPlugin plugin = instance;
-        if (plugin != null) {
-            JSObject data = new JSObject();
-            data.put("count", added.size());
-            plugin.notifyListeners("shareReceived", data);
-        }
+        if (plugin == null) return;
+        Activity activity = plugin.getActivity();
+        if (activity == null) return;
+        JSObject data = new JSObject();
+        data.put("count", count);
+        activity.runOnUiThread(() -> plugin.notifyListeners("shareReceived", data));
     }
 
     @SuppressWarnings("deprecation")
@@ -210,11 +254,119 @@ public class ShareTargetPlugin extends Plugin {
         return segment;
     }
 
+    private static void ensureLoadedLocked(Context context) {
+        if (loaded) return;
+        loaded = true;
+        SharedPreferences prefs = context.getApplicationContext()
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        String raw = prefs.getString(PREFS_KEY, null);
+        if (raw == null || raw.isEmpty()) return;
+        boolean pruned = false;
+        try {
+            JSArray array = new JSArray(raw);
+            for (int i = 0; i < array.length(); i++) {
+                JSObject object = JSObject.fromJSONObject(array.getJSONObject(i));
+                String id = object.getString("id", null);
+                String kind = object.getString("kind", null);
+                if (id == null || kind == null) {
+                    pruned = true;
+                    continue;
+                }
+                String uri = object.getString("uri", null);
+                if (KIND_FILE.equals(kind)) {
+                    if (uri == null || isMissingCachedFile(uri)) {
+                        pruned = true;
+                        continue;
+                    }
+                }
+                PENDING.add(new ShareItem(
+                    id,
+                    kind,
+                    object.getString("name", null),
+                    object.getString("mimeType", null),
+                    object.optLong("size", -1),
+                    uri,
+                    object.getString("url", null)
+                ));
+            }
+        } catch (Exception err) {
+            prefs.edit().remove(PREFS_KEY).apply();
+            return;
+        }
+        if (pruned) persistLocked(context);
+    }
+
+    /** True when a persisted file item points at a cache file that is gone. */
+    private static boolean isMissingCachedFile(String uri) {
+        Uri parsed = Uri.parse(uri);
+        if (!"file".equalsIgnoreCase(parsed.getScheme())) return false;
+        String filePath = parsed.getPath();
+        return filePath == null || !new File(filePath).exists();
+    }
+
+    private static void persistLocked(Context context) {
+        JSArray array = new JSArray();
+        synchronized (PENDING) {
+            for (ShareItem item : PENDING) {
+                array.put(item.toStoredObject());
+            }
+        }
+        context.getApplicationContext()
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(PREFS_KEY, array.toString())
+            .apply();
+    }
+
+    private static String copyToCache(Context context, ShareItem item) throws IOException {
+        File dir = new File(context.getCacheDir(), "shared");
+        if (!dir.exists() && !dir.mkdirs()) {
+            throw new IOException("Could not create share cache directory");
+        }
+        File destination = new File(dir, item.id);
+        InputStream input = openShareStream(context, Uri.parse(item.uri));
+        if (input == null) throw new IOException("Could not open the shared file");
+        try (InputStream in = input; OutputStream out = new FileOutputStream(destination)) {
+            byte[] buffer = new byte[64 * 1024];
+            int read;
+            while ((read = in.read(buffer)) != -1) {
+                out.write(buffer, 0, read);
+            }
+            out.flush();
+        } catch (IOException err) {
+            //noinspection ResultOfMethodCallIgnored
+            destination.delete();
+            throw err;
+        }
+        return Uri.fromFile(destination).toString();
+    }
+
+    private static InputStream openShareStream(Context context, Uri uri) throws IOException {
+        if ("file".equalsIgnoreCase(uri.getScheme())) {
+            String filePath = uri.getPath();
+            if (filePath == null) throw new IOException("Missing shared file path");
+            return new FileInputStream(filePath);
+        }
+        return context.getContentResolver().openInputStream(uri);
+    }
+
+    private static void deleteCachedFile(String uri) {
+        if (uri == null) return;
+        Uri parsed = Uri.parse(uri);
+        if (!"file".equalsIgnoreCase(parsed.getScheme())) return;
+        String filePath = parsed.getPath();
+        if (filePath == null) return;
+        //noinspection ResultOfMethodCallIgnored
+        new File(filePath).delete();
+    }
+
     @PluginMethod
     public void getPending(PluginCall call) {
+        Context context = getContext();
         JSObject result = new JSObject();
         JSArray items = new JSArray();
         synchronized (PENDING) {
+            ensureLoadedLocked(context);
             for (ShareItem item : PENDING) {
                 items.put(item.toJSObject());
             }
@@ -226,13 +378,25 @@ public class ShareTargetPlugin extends Plugin {
     @PluginMethod
     public void remove(PluginCall call) {
         String id = call.getString("id");
+        Context context = getContext();
+        ShareItem removed = null;
         if (id != null) {
             synchronized (PENDING) {
+                ensureLoadedLocked(context);
                 java.util.Iterator<ShareItem> it = PENDING.iterator();
                 while (it.hasNext()) {
-                    if (it.next().id.equals(id)) it.remove();
+                    ShareItem item = it.next();
+                    if (item.id.equals(id)) {
+                        removed = item;
+                        it.remove();
+                        break;
+                    }
                 }
+                persistLocked(context);
             }
+        }
+        if (removed != null && KIND_FILE.equals(removed.kind)) {
+            deleteCachedFile(removed.uri);
         }
         call.resolve();
     }
@@ -245,8 +409,10 @@ public class ShareTargetPlugin extends Plugin {
             call.reject("Missing id or uploadUrl");
             return;
         }
+        Context context = getContext();
         ShareItem item = null;
         synchronized (PENDING) {
+            ensureLoadedLocked(context);
             for (ShareItem candidate : PENDING) {
                 if (candidate.id.equals(id)) {
                     item = candidate;
@@ -259,23 +425,33 @@ public class ShareTargetPlugin extends Plugin {
             return;
         }
         final ShareItem queuedItem = item;
-        final Context context = getContext();
         new Thread(() -> {
             try {
                 JSObject result = KIND_URL.equals(queuedItem.kind)
                     ? uploadUrlItem(queuedItem, uploadUrl)
                     : uploadFileItem(context, queuedItem, uploadUrl);
                 call.resolve(result);
+            } catch (ShareRejectedException err) {
+                String message = err.getMessage();
+                call.reject(
+                    message != null && !message.isEmpty() ? message : "Shared item was rejected",
+                    "INVALID_SHARE",
+                    err
+                );
             } catch (Exception err) {
                 String message = err.getMessage();
-                call.reject(message != null && !message.isEmpty() ? message : "Upload failed", err);
+                call.reject(
+                    message != null && !message.isEmpty() ? message : "Upload failed",
+                    "UPLOAD_FAILED",
+                    err
+                );
             }
         }).start();
     }
 
     private static JSObject uploadFileItem(Context context, ShareItem item, String uploadUrl) throws IOException {
         Uri uri = Uri.parse(item.uri);
-        InputStream stream = context.getContentResolver().openInputStream(uri);
+        InputStream stream = openShareStream(context, uri);
         if (stream == null) throw new IOException("Could not open the shared file");
         try (InputStream input = stream) {
             return uploadStream(uploadUrl, item.name, item.mimeType, input);
@@ -291,7 +467,9 @@ public class ShareTargetPlugin extends Plugin {
         try {
             int code = source.getResponseCode();
             if (code < 200 || code >= 300) {
-                throw new IOException("Could not download link (HTTP " + code + ")");
+                String message = "Could not download link (HTTP " + code + ")";
+                if (isPermanentHttpStatus(code)) throw new ShareRejectedException(message);
+                throw new IOException(message);
             }
             String finalUrl = source.getURL().toString();
             String contentType = source.getContentType();
@@ -302,7 +480,7 @@ public class ShareTargetPlugin extends Plugin {
                 if (isMediaMime(guessed)) {
                     mime = guessed;
                 } else {
-                    throw new IOException("Only image and video links can be shared");
+                    throw new ShareRejectedException("Only image and video links can be shared");
                 }
             }
             String name = ensureExtension(rawName, mime);
@@ -312,6 +490,10 @@ public class ShareTargetPlugin extends Plugin {
         } finally {
             source.disconnect();
         }
+    }
+
+    private static boolean isPermanentHttpStatus(int code) {
+        return code >= 400 && code < 500 && code != 408 && code != 429;
     }
 
     private static JSObject uploadStream(
@@ -367,6 +549,7 @@ public class ShareTargetPlugin extends Plugin {
                 message = new JSObject(body).getString("error");
             } catch (Exception ignored) {}
             if (message == null || message.isEmpty()) message = "Server responded with HTTP " + code;
+            if (isPermanentHttpStatus(code)) throw new ShareRejectedException(message);
             throw new IOException(message);
         }
         try {
@@ -375,6 +558,13 @@ public class ShareTargetPlugin extends Plugin {
             JSObject result = new JSObject();
             result.put("ok", true);
             return result;
+        }
+    }
+
+    private static final class ShareRejectedException extends IOException {
+
+        ShareRejectedException(String message) {
+            super(message);
         }
     }
 
@@ -406,6 +596,10 @@ public class ShareTargetPlugin extends Plugin {
             this.url = url;
         }
 
+        ShareItem withUri(String newUri) {
+            return new ShareItem(id, kind, name, mimeType, size, newUri, url);
+        }
+
         JSObject toJSObject() {
             JSObject object = new JSObject();
             object.put("id", id);
@@ -414,6 +608,12 @@ public class ShareTargetPlugin extends Plugin {
             if (mimeType != null) object.put("mimeType", mimeType);
             if (size > 0) object.put("size", size);
             if (url != null) object.put("url", url);
+            return object;
+        }
+
+        JSObject toStoredObject() {
+            JSObject object = toJSObject();
+            if (uri != null) object.put("uri", uri);
             return object;
         }
     }

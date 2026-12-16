@@ -14,7 +14,7 @@
  *
  * Files are written to UPLOAD_DIR (default: ~/PhotoQuest/Uploads), keeping
  * existing files intact by adding a numeric suffix when a name collides, and
- * the directory is scanned so the new item appears in the library.
+ * only the new file is queued for import.
  */
 
 import fs from 'node:fs';
@@ -138,7 +138,7 @@ export default async (kojo, logger) => {
     }
 
     try {
-      const result = await kojo.ops.scanMedia(uploadDir);
+      const result = await kojo.ops.importUploadedFile(targetPath);
       logger.info(`[POST /media/upload] ${path.basename(targetPath)} (${(bytesWritten / 1024).toFixed(1)} KB)`);
       json(res, 200, {
         ok: true,
@@ -148,8 +148,8 @@ export default async (kojo, logger) => {
         total: result?.total ?? 0,
       });
     } catch (err) {
-      logger.error(`[POST /media/upload] scan failed: ${err.message}`);
-      json(res, 500, { error: `File saved but scanning failed: ${err.message}` });
+      logger.error(`[POST /media/upload] import failed: ${err.message}`);
+      json(res, 500, { error: `File saved but importing failed: ${err.message}` });
     }
   });
 };

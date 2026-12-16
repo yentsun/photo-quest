@@ -16,7 +16,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { DatabaseSync as Database } from 'node:sqlite';
 import { CREATE_MEDIA_TABLE, CREATE_JOBS_TABLE, CREATE_SCANS_TABLE, CREATE_IMPORT_QUEUE_TABLE, CREATE_FOLDERS_TABLE, CREATE_FAILED_SNAPSHOT_TABLE, SCAN_STATUS, IMPORT_STATUS, MEDIA_STATUS, HASH_VERSION } from '@photo-quest/shared';
-import scanMedia, { processOneItem, resumeIncompleteScans, abortDiscoveryWalk, failScan } from '../ops/scanMedia.js';
+import scanMedia, { processOneItem, resumeIncompleteScans, abortDiscoveryWalk, failScan, importUploadedFile } from '../ops/scanMedia.js';
 import { addSseClient, removeSseClient } from '../src/sse.js';
 
 /* These tests drive the import queue synchronously via drainQueue(), so the
@@ -758,6 +758,47 @@ test('scanMedia — error handling', async (t) => {
 /* ------------------------------------------------------------------ */
 /*  Folder hierarchy tests                                             */
 /* ------------------------------------------------------------------ */
+
+test('importUploadedFile queues only the uploaded file', async (t) => {
+  let root;
+
+  t.beforeEach(() => { root = createFixtureTree(); });
+  t.afterEach(() => { cleanup(root); });
+
+  await t.test('queues one file without scanning or touching existing rows', async (t) => {
+    const db = makeDb();
+    const { kojo, logger } = makeContext(db);
+    const uploadedPath = path.join(root, 'photo.jpg');
+    db.prepare("INSERT INTO media (path, title, type, status) VALUES (?, 'existing', 'image', 'ready')")
+      .run(path.join(root, 'video.mp4'));
+
+    const result = importUploadedFile(kojo, logger, uploadedPath);
+
+    t.assert.strictEqual(result.total, 1);
+    const scanRow = getScan(db, result.scanId);
+    t.assert.strictEqual(scanRow.dir_path, root);
+    t.assert.strictEqual(scanRow.status, SCAN_STATUS.IMPORTING);
+    const items = allQueueItems(db, result.scanId);
+    t.assert.strictEqual(items.length, 1);
+    t.assert.strictEqual(items[0].path, uploadedPath);
+    const folder = db.prepare('SELECT path FROM folders WHERE path = ?').get(root);
+    t.assert.ok(folder);
+  });
+
+  await t.test('does not queue a path that already has a visible media record', async (t) => {
+    const db = makeDb();
+    const { kojo, logger } = makeContext(db);
+    const uploadedPath = path.join(root, 'photo.jpg');
+    db.prepare("INSERT INTO media (path, title, type, status) VALUES (?, 'existing', 'image', 'ready')")
+      .run(uploadedPath);
+
+    const result = importUploadedFile(kojo, logger, uploadedPath);
+
+    t.assert.strictEqual(result.total, 0);
+    t.assert.strictEqual(getScan(db, result.scanId).status, SCAN_STATUS.COMPLETED);
+    t.assert.strictEqual(allQueueItems(db, result.scanId).length, 0);
+  });
+});
 
 test('scanMedia — folder hierarchy', async (t) => {
   let root;

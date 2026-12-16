@@ -26,6 +26,10 @@ export default function ShareReceiver() {
   const { setStatusMessage } = useScan();
   const busy = useRef(false);
   const rerun = useRef(false);
+  /* Items that failed transiently this session stay in the native queue for
+     retry on a later launch, but are skipped here so another share event does
+     not retry them in a loop. */
+  const attempted = useRef(new Set());
 
   const processQueue = useCallback(async () => {
     if (!isShareTargetAvailable()) return;
@@ -37,7 +41,8 @@ export default function ShareReceiver() {
     try {
       do {
         rerun.current = false;
-        const items = await getPendingShares();
+        const pending = await getPendingShares();
+        const items = pending.filter(item => !attempted.current.has(item.id));
         if (items.length === 0) break;
 
         let uploaded = 0;
@@ -48,10 +53,17 @@ export default function ShareReceiver() {
           try {
             await uploadSharedItem(items[i]);
             await removeSharedItem(items[i].id);
+            attempted.current.delete(items[i].id);
             uploaded++;
           } catch (err) {
             failures.push(err?.message || 'Upload failed');
-            await removeSharedItem(items[i].id).catch(() => {});
+            if (err?.code === 'INVALID_SHARE') {
+              /* Unsupported file/link or rejected request: retrying cannot
+                 succeed, so drop it from the queue. */
+              await removeSharedItem(items[i].id).catch(() => {});
+            } else {
+              attempted.current.add(items[i].id);
+            }
           }
         }
 
