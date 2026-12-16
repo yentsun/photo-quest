@@ -37,8 +37,9 @@ On first launch (no server configured) the app shows a **Connect** screen that
 lists saved servers and reachable addresses from `/network`, offers **Scan QR
 code** (reads the QR in the desktop sidebar) and manual input. The chosen base
 is persisted (`photoquest.apiBase` in localStorage) and used by every API call,
-media/stream/thumb URL, and SSE connection. QR scanning needs the camera; `sync`
-adds the `CAMERA` permission to the generated Android manifest automatically.
+media/stream/thumb URL, and SSE connection. QR scanning needs the camera;
+`sync` and `copy` add the `CAMERA` permission to the generated Android manifest
+and `NSCameraUsageDescription` to the iOS `Info.plist` automatically.
 
 ## Prerequisites
 
@@ -237,7 +238,8 @@ mobile install path.
 
 ## Known limitations
 
-- First launch in the native shell probes only `localhost:<port>` (the WebView
-  origin), so the server's LAN address must be entered manually the first time.
+- First launch in the native shell has no saved servers and only probes
+  `localhost:<port>` (reachable via `adb reverse`), so the server's LAN address
+  must be scanned from the desktop QR code or entered manually the first time.
 - Guest/public Wi-Fi with client isolation drops phone → server TCP; use a
   trusted network or WireGuard.

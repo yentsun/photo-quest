@@ -83,6 +83,7 @@ export default function QrScannerModal({ open, onClose, onDetected }) {
         if (!cancelled) scanFrame();
       } catch (err) {
         if (cancelled) return;
+        stop();
         const messages = {
           NotAllowedError: 'Camera permission was denied. Allow camera access and try again.',
           NotFoundError: 'No camera was found on this device.',

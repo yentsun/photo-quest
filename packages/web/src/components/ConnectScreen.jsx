@@ -65,12 +65,12 @@ export default function ConnectScreen({ onConnected }) {
 
     if (!native) pushProbe(currentServerUrl());
     for (const url of known) pushProbe(url);
-    if (native) {
-      /* Normally the phone's loopback is not a server, but `adb reverse` (and a
-         server running on the device) can make it reachable. Probe it silently
-         — it is only listed when it answers. */
-      pushProbe(`http://localhost:${SERVER_PORT}/`);
-    } else {
+    /* The server's fixed port on loopback is always worth probing: on desktop
+       it finds the server behind a static host on another port, and in the
+       native app `adb reverse` (and a server running on the device) can make
+       it reachable. It is only listed when it answers or was saved. */
+    pushProbe(`http://localhost:${SERVER_PORT}/`);
+    if (!native) {
       const host = window.location.hostname;
       if (host && host !== 'localhost' && host !== '127.0.0.1') {
         pushProbe(`http://${host}:${SERVER_PORT}/`);
