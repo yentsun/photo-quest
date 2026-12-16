@@ -90,6 +90,9 @@ importers:
 
   packages/web:
     dependencies:
+      '@capacitor/core':
+        specifier: ^7.0.0
+        version: 7.6.9
       '@photo-quest/shared':
         specifier: workspace:*
         version: link:../shared

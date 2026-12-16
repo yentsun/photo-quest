@@ -185,7 +185,8 @@ export const apiRoutes = {
    *  or `?format=json`. */
   storageManifest: '/storage/manifest',
 
-  /** POST -- Upload a media file from a mobile client. Body: { fileName, data: base64 }. */
+  /** POST -- Upload a media file from a mobile client. Raw body with
+   *  `?fileName=...`, or JSON `{ fileName, data: base64 }`. */
   mediaUpload: '/media/upload',
 
   /** GET  -- list groups of duplicate media sharing the same content hash. */

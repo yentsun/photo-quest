@@ -8,6 +8,7 @@ import { useJobs, useJobProgressUpdater } from '../contexts/JobProgressContext.j
 import { fetchJobs, cancelScan, purgeMedia } from '../utils/api.js';
 import { discoverServer, redirectToServer } from '../services/serverPool.js';
 import { resolveApiUrl } from '../config/apiBase.js';
+import ShareReceiver from './ShareReceiver.jsx';
 import { JOB_STATUS } from '@photo-quest/shared';
 
 /**
@@ -382,6 +383,7 @@ export default function Root() {
         </main>
       </div>
       <RefreshToaster />
+      <ShareReceiver />
     </div>
   );
 }
