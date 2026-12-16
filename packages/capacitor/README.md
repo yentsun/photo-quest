@@ -34,9 +34,12 @@ populates with every reachable address:
 ```
 
 On first launch (no server configured) the app shows a **Connect** screen that
-offers local / LAN / WireGuard addresses from `/network`, plus manual input. The
-chosen base is persisted (`photoquest.apiBase` in localStorage) and used by every
-API call, media/stream/thumb URL, and SSE connection.
+lists saved servers and reachable addresses from `/network`, offers **Scan QR
+code** (reads the QR in the desktop sidebar) and manual input. The chosen base
+is persisted (`photoquest.apiBase` in localStorage) and used by every API call,
+media/stream/thumb URL, and SSE connection. QR scanning needs the camera;
+`sync` and `copy` add the `CAMERA` permission to the generated Android manifest
+and `NSCameraUsageDescription` to the iOS `Info.plist` automatically.
 
 ## Prerequisites
 
@@ -90,13 +93,15 @@ pnpm --filter @photo-quest/capacitor build:android   # or build:ios
 
 ## Signed release build
 
-Icons and splash come from `packages/capacitor/assets/`: `icon-only.png`
-512×512 and `splash.png` 2732×2732. The largest generated icon is 432×432
-and the largest splash drawable 1280×720, so neither source is upscaled; if
-iOS assets are ever added, the 1024×1024 AppIcon needs a bigger
-`icon-only.png`. The signed release script regenerates the native resources
-on every build; for debug builds run it by hand after adding the Android
-project or changing the artwork:
+Icons and splash come from `packages/capacitor/assets/`: `logo.png`
+512×512 and `splash.png` 2732×2732. `logo.png` is named for the generator's
+easy mode so it produces the legacy and adaptive launcher icons (with a white
+background) as well as the splash drawables, which `splash.png` then replaces
+with the custom artwork. The largest generated icon is 432×432 and the largest
+splash drawable 1280×720, so neither source is upscaled; if iOS assets are
+ever added, the 1024×1024 AppIcon needs a bigger `logo.png`. The signed release
+script regenerates the native resources on every build; for debug builds run
+it by hand after adding the Android project or changing the artwork:
 
 ```sh
 pnpm --filter @photo-quest/capacitor assets
@@ -179,8 +184,7 @@ android sdk install build-tools/35.0.0
 Point `JAVA_HOME` at JDK 21, build, and sideload:
 
 ```sh
-pnpm --filter @photo-quest/web build
-pnpm --filter @photo-quest/capacitor exec cap sync
+pnpm --filter @photo-quest/capacitor sync
 packages/capacitor/android/gradlew.bat -p packages/capacitor/android assembleDebug
 adb install -r packages/capacitor/android/app/build/outputs/apk/debug/app-debug.apk
 ```
@@ -234,7 +238,8 @@ mobile install path.
 
 ## Known limitations
 
-- First launch in the native shell probes only `localhost:<port>` (the WebView
-  origin), so the server's LAN address must be entered manually the first time.
+- First launch in the native shell has no saved servers and only probes
+  `localhost:<port>` (reachable via `adb reverse`), so the server's LAN address
+  must be scanned from the desktop QR code or entered manually the first time.
 - Guest/public Wi-Fi with client isolation drops phone → server TCP; use a
   trusted network or WireGuard.

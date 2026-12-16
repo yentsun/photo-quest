@@ -47,6 +47,13 @@ svg { display: block; }
 
   --sidebar-w: 208px;
   --row-h:     32px;
+
+  /* Edge-to-edge insets: the UI still paints behind the system bars, but
+     interactive content stays clear of the status/navigation bars. */
+  --safe-top:    env(safe-area-inset-top, 0px);
+  --safe-right:  env(safe-area-inset-right, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left:   env(safe-area-inset-left, 0px);
 }
 
 /* ─── Base ─── */
@@ -66,6 +73,7 @@ body {
   overflow: hidden;
   background: var(--sol-bg);
   position: relative;
+  padding: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left);
 }
 
 /* CRT scanline + vignette overlay — suppressed on viewer page */
@@ -109,8 +117,10 @@ body {
 /* ─── Sidebar ─── */
 .sidebar {
   position: fixed;
-  left: 0; top: 0; bottom: 0;
+  left: var(--safe-left); top: 0; bottom: 0;
   width: var(--sidebar-w);
+  padding-top: var(--safe-top);
+  padding-bottom: var(--safe-bottom);
   background: var(--sol-bg);
   border-right: 1px solid var(--sol-border);
   display: flex;
@@ -388,7 +398,8 @@ body {
   align-items: center;
   justify-content: center;
   z-index: 200;
-  padding: 20px;
+  padding: calc(20px + var(--safe-top)) calc(20px + var(--safe-right))
+           calc(20px + var(--safe-bottom)) calc(20px + var(--safe-left));
   animation: scrim-in 0.12s ease;
 }
 
@@ -398,7 +409,7 @@ body {
   border: 1px solid var(--sol-text-mut);
   box-shadow: 0 16px 40px rgba(0,12,16,0.4);
   width: min(540px, 100%);
-  max-height: 90vh;
+  max-height: min(90vh, calc(100vh - 40px - var(--safe-top) - var(--safe-bottom)));
   display: flex;
   flex-direction: column;
   animation: modal-in 0.16s ease;
@@ -861,7 +872,8 @@ body {
 
 .viewer-topbar {
   background: var(--sol-bg); border-bottom: 1px solid var(--sol-border);
-  padding: 4px 8px; display: flex; align-items: center; gap: 8px; flex-shrink: 0;
+  padding: calc(4px + var(--safe-top)) calc(8px + var(--safe-right)) 4px calc(8px + var(--safe-left));
+  display: flex; align-items: center; gap: 8px; flex-shrink: 0;
   position: relative;
 }
 .viewer-topbar::after {
@@ -871,7 +883,7 @@ body {
 
 .viewer-infobar {
   background: var(--sol-bg); border-top: 1px solid var(--sol-border);
-  padding: 8px 14px;
+  padding: 8px calc(14px + var(--safe-right)) calc(8px + var(--safe-bottom)) calc(14px + var(--safe-left));
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
   flex-shrink: 0; min-width: 0; position: relative; z-index: 102;
 }
@@ -928,9 +940,9 @@ body {
 .viewer-nav-left  { left: 8px;  top: 50%; transform: translateY(-50%); }
 .viewer-nav-right { right: 8px; top: 50%; transform: translateY(-50%); }
 .viewer-nav-up    { top: 8px;   left: 50%; transform: translateX(-50%); }
-.viewer-nav-down  { bottom: 8px; left: 50%; transform: translateX(-50%); }
+.viewer-nav-down  { bottom: calc(8px + var(--safe-bottom)); left: 50%; transform: translateX(-50%); }
 .viewer-counter {
-  position: absolute; bottom: 14px; left: 50%; transform: translateX(-50%);
+  position: absolute; bottom: calc(14px + var(--safe-bottom)); left: 50%; transform: translateX(-50%);
   padding: 2px 12px; background: rgba(0,0,0,0.6); color: rgba(255,255,255,0.8);
   font-size: var(--fs-sm); z-index: 2;
 }
@@ -938,7 +950,7 @@ body {
 /* Same-rank viewer controls (playback speed, magnify, fullscreen) live in one
    panel so they never overlap each other. */
 .viewer-controls {
-  position: absolute; top: 8px; right: 8px; z-index: 2;
+  position: absolute; top: calc(8px + var(--safe-top)); right: calc(8px + var(--safe-right)); z-index: 2;
   display: flex; align-items: center; gap: 4px;
 }
 .viewer-controls-speed {
@@ -1037,7 +1049,7 @@ body {
 
 .doodle-editor-bar {
   position: absolute;
-  bottom: 16px; left: 50%; transform: translateX(-50%);
+  bottom: calc(16px + var(--safe-bottom)); left: 50%; transform: translateX(-50%);
   z-index: 3;
   display: flex; align-items: center; gap: 8px;
   padding: 8px 12px;
@@ -1099,7 +1111,7 @@ body {
 
 /* Mobile nav panel */
 .mobile-nav {
-  position: absolute; bottom: 16px; left: 50%; transform: translateX(-50%);
+  position: absolute; bottom: calc(16px + var(--safe-bottom)); left: 50%; transform: translateX(-50%);
   display: flex; align-items: center; gap: 4px;
   background: rgba(0,0,0,0.75); padding: 6px 10px;
   border-radius: 999px; z-index: 3;
@@ -1198,7 +1210,7 @@ body {
 
 /* ─── Toast ─── */
 .toaster {
-  position: fixed; top: 16px; right: 16px; z-index: 9999;
+  position: fixed; top: calc(16px + var(--safe-top)); right: calc(16px + var(--safe-right)); z-index: 9999;
   background: #3a1d1a; border: 1px solid var(--sol-red); color: var(--sol-red);
   padding: 10px 14px; display: flex; align-items: center; gap: 10px;
   font-size: var(--fs-sm); box-shadow: 0 8px 24px rgba(0,12,16,0.4);
@@ -1221,7 +1233,7 @@ body {
 .refresh-toaster-stack {
   /* Sit clear of the media viewer's bottom info bar (and the other
      bottom-anchored controls) so the toasts never cover those buttons. */
-  position: fixed; bottom: 110px; right: 16px; z-index: 9999;
+  position: fixed; bottom: calc(110px + var(--safe-bottom)); right: calc(16px + var(--safe-right)); z-index: 9999;
   display: flex; flex-direction: column; gap: 8px; align-items: flex-end;
 }
 .refresh-toaster { position: static; min-width: 280px; }
@@ -1439,7 +1451,9 @@ body {
 /* ─── Error boundary ─── */
 .error-boundary {
   display: flex; align-items: center; justify-content: center;
-  min-height: 100vh; padding: 32px;
+  min-height: 100vh;
+  padding: calc(32px + var(--safe-top)) calc(32px + var(--safe-right))
+           calc(32px + var(--safe-bottom)) calc(32px + var(--safe-left));
   background: var(--sol-bg); color: var(--sol-text);
 }
 .error-boundary-inner { max-width: 480px; width: 100%; }
@@ -1452,7 +1466,9 @@ body {
 /* ─── Connect screen ─── */
 .connect-screen {
   display: flex; align-items: center; justify-content: center;
-  min-height: 100vh; padding: 24px;
+  min-height: 100vh;
+  padding: calc(24px + var(--safe-top)) calc(24px + var(--safe-right))
+           calc(24px + var(--safe-bottom)) calc(24px + var(--safe-left));
   background: var(--sol-bg); color: var(--sol-text);
 }
 .connect-card {
@@ -1486,6 +1502,12 @@ body {
 .connect-item-offline { margin-left: auto; flex-shrink: 0; font-size: var(--fs-xs); color: var(--sol-text-mut); }
 .connect-error { color: var(--sol-red); font-size: var(--fs-sm); text-align: center; }
 .connect-actions { display: flex; flex-direction: column; gap: 10px; width: 100%; }
+.qr-scanner { display: flex; flex-direction: column; align-items: center; gap: 12px; }
+.qr-video {
+  width: 100%; max-width: 320px; aspect-ratio: 1 / 1;
+  object-fit: cover; background: #000;
+  border: 1px solid var(--sol-border); border-radius: 10px;
+}
 
 /* ─── Connections modal ─── */
 .connections-section { display: flex; flex-direction: column; gap: 12px; }
