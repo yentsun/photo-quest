@@ -433,6 +433,52 @@ export default async function (dirPath) {
 }
 
 /**
+ * Queue one already-written upload file for import without walking or
+ * refreshing the whole upload directory.
+ *
+ * Used by POST /media/upload: each upload queues only its own file, so
+ * repeated/multi-item uploads do not rescan existing uploads, re-probe their
+ * capture dates, or start the library-wide maintenance sweeps.
+ *
+ * @param {Object} kojo
+ * @param {Object} logger
+ * @param {string} filePath - Absolute path to the uploaded file on disk.
+ * @returns {{ scanId: number, total: number }}
+ */
+export function importUploadedFile(kojo, logger, filePath) {
+  const db = kojo.get('db');
+  const dirPath = path.dirname(filePath);
+  const scanResult = db.prepare(
+    'INSERT INTO scans (dir_path, total, status) VALUES (?, 0, ?)'
+  ).run(dirPath, SCAN_STATUS.DISCOVERING);
+  const scanId = scanResult.lastInsertRowid;
+
+  broadcastSse({ type: 'scan_started', scanId, dirPath });
+  createFolderHierarchy(db, dirPath, [filePath]);
+
+  const existing = db.prepare(
+    'SELECT id FROM media WHERE path = ? AND hidden = 0'
+  ).get(filePath);
+  if (existing) {
+    db.prepare('UPDATE scans SET status = ? WHERE id = ?')
+      .run(SCAN_STATUS.COMPLETED, scanId);
+    broadcastSse({ type: 'import_complete', scanId, total: 0, processed: 0 });
+    return { scanId, total: 0 };
+  }
+
+  db.prepare(
+    'INSERT INTO import_queue (scan_id, path, status) VALUES (?, ?, ?)'
+  ).run(scanId, filePath, IMPORT_STATUS.PENDING);
+  db.prepare('UPDATE scans SET status = ?, total = ? WHERE id = ?')
+    .run(SCAN_STATUS.IMPORTING, 1, scanId);
+  broadcastSse({ type: 'import_started', scanId, total: 1, processed: 0 });
+  ensureScanWorker(logger);
+
+  logger.info(`Upload queued for import: ${filePath}`);
+  return { scanId, total: 1 };
+}
+
+/**
  * Mark a scan failed and tell clients to stop tracking it. Without the event,
  * a scan that fails after `scan_started` remains in the toaster forever.
  */

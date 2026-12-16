@@ -1,14 +1,14 @@
 /**
- * @file Ensures the generated native projects declare the camera permission
- * the connect screen's QR scanner needs: `CAMERA` in the Android manifest and
- * `NSCameraUsageDescription` in the iOS Info.plist.
+ * @file Patches the generated native projects with the hand-written pieces
+ * they need: camera permission for the connect screen QR scanner, and the
+ * Android share target (intent filters + local ShareTarget plugin).
  *
  * `packages/capacitor/android/` and `ios/` are generated locally by
  * `cap add android` / `cap add ios`, so edits made there are lost on
- * regeneration. This runs after `cap sync` to add the permissions idempotently.
+ * regeneration. This runs after `cap sync` to apply them idempotently.
  */
 
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -37,6 +37,64 @@ function ensureAndroidCameraPermission() {
   );
   writeFileSync(manifestPath, updated);
   console.log('Added CAMERA permission to AndroidManifest.xml');
+}
+
+function buildShareIntentFilters(indent) {
+  const inner = `${indent}    `;
+  return [
+    `${indent}<intent-filter>`,
+    `${inner}<action android:name="android.intent.action.SEND" />`,
+    `${inner}<category android:name="android.intent.category.DEFAULT" />`,
+    `${inner}<data android:mimeType="image/*" />`,
+    `${inner}<data android:mimeType="video/*" />`,
+    `${inner}<data android:mimeType="text/plain" />`,
+    `${indent}</intent-filter>`,
+    `${indent}<intent-filter>`,
+    `${inner}<action android:name="android.intent.action.SEND_MULTIPLE" />`,
+    `${inner}<category android:name="android.intent.category.DEFAULT" />`,
+    `${inner}<data android:mimeType="image/*" />`,
+    `${inner}<data android:mimeType="video/*" />`,
+    `${indent}</intent-filter>`,
+  ].join('\n');
+}
+
+function ensureAndroidShareTarget() {
+  const androidDir = path.join(pkgDir, 'android');
+  const manifestPath = path.join(androidDir, 'app', 'src', 'main', 'AndroidManifest.xml');
+  if (!existsSync(manifestPath)) return;
+
+  const manifest = readFileSync(manifestPath, 'utf8');
+  if (!manifest.includes('android.intent.action.SEND')) {
+    const closing = /^([ \t]*)<\/activity>/m.exec(manifest);
+    if (!closing) {
+      console.error(`Could not add share intent filters: </activity> not found in ${manifestPath}`);
+      process.exit(1);
+    }
+    const filters = buildShareIntentFilters(`${closing[1]}    `);
+    const updated = manifest.replace(
+      closing[0],
+      `${filters}\n${closing[0]}`,
+    );
+    writeFileSync(manifestPath, updated);
+    console.log('Added share intent filters to AndroidManifest.xml');
+  }
+
+  const javaDir = path.join(androidDir, 'app', 'src', 'main', 'java', 'com', 'photoquest', 'app');
+  if (!existsSync(javaDir)) {
+    console.error(`Could not install share plugin: ${javaDir} not found`);
+    process.exit(1);
+  }
+  const nativeDir = path.join(pkgDir, 'native', 'android');
+  for (const file of ['MainActivity.java', 'ShareTargetPlugin.java']) {
+    const source = path.join(nativeDir, file);
+    const target = path.join(javaDir, file);
+    const sourceContent = readFileSync(source, 'utf8');
+    const targetContent = existsSync(target) ? readFileSync(target, 'utf8') : null;
+    if (sourceContent !== targetContent) {
+      copyFileSync(source, target);
+      console.log(`Updated ${file}`);
+    }
+  }
 }
 
 function ensureIosCameraPermission() {
@@ -72,4 +130,5 @@ function ensureIosCameraPermission() {
 }
 
 ensureAndroidCameraPermission();
+ensureAndroidShareTarget();
 ensureIosCameraPermission();

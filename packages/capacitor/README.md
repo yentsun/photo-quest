@@ -41,6 +41,26 @@ media/stream/thumb URL, and SSE connection. QR scanning needs the camera;
 `sync` and `copy` add the `CAMERA` permission to the generated Android manifest
 and `NSCameraUsageDescription` to the iOS `Info.plist` automatically.
 
+## Receiving shares (Android)
+
+The Android app appears in the system share sheet for images, videos, and
+`text/plain` links. `sync` and `copy` patch the generated project with
+`ACTION_SEND` / `ACTION_SEND_MULTIPLE` intent filters, a local `ShareTarget`
+plugin, and the `MainActivity` wiring that forwards intents into it.
+
+Shared images and videos are uploaded straight from Android's content URI to
+`POST /media/upload` (raw binary stream); shared `http(s)` links are fetched by
+the app, accepted when they return an image or video, and uploaded the same
+way. The server writes them to `UPLOAD_DIR` (default `~/PhotoQuest/Uploads`)
+and queues only the new file for import, so the items land in the library and
+the normal progress toaster tracks them. Shared files are copied to app cache
+and the queue is persisted, so uploads wait while no server is configured and
+retry after a transient failure or process restart. Rejected items (unsupported
+shares or 4xx responses) are dropped with an error toast.
+
+iOS does not yet have a share extension; receiving shares there needs a
+separate Share Extension target.
+
 ## Prerequisites
 
 - Node 22+ / pnpm 10+
@@ -238,6 +258,8 @@ mobile install path.
 
 ## Known limitations
 
+- Receiving shares is Android-only; iOS requires adding a Share Extension
+  target (the web-side receiver is already platform-neutral).
 - First launch in the native shell has no saved servers and only probes
   `localhost:<port>` (reachable via `adb reverse`), so the server's LAN address
   must be scanned from the desktop QR code or entered manually the first time.
