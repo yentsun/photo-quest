@@ -45,6 +45,25 @@ export function normalizeServerUrl(url) {
   }
 }
 
+/**
+ * True when the URL points at the loopback interface (`localhost`, `127.0.0.1`,
+ * `::1`). In the native app shell the page itself runs on `localhost`, and a
+ * server's advertised `local` address means the server machine's loopback — not
+ * the phone's — so loopback candidates cannot be assumed to work there.
+ *
+ * @param {string} url
+ * @returns {boolean}
+ */
+export function isLoopbackServerUrl(url) {
+  if (!url) return false;
+  try {
+    const host = new URL(url).hostname.replace(/^\[|\]$/g, '').toLowerCase();
+    return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host.endsWith('.localhost');
+  } catch {
+    return false;
+  }
+}
+
 /** The current origin (used when the app is served by the server itself). */
 export function currentServerUrl() {
   return window.location.origin + '/';
@@ -205,11 +224,17 @@ export function redirectToServer(base) {
  * (e.g. WireGuard). Returns the newly added URLs.
  *
  * @param {{ local?: string, canonical?: string, network?: string, alternatives?: string[] }} network
+ * @param {{ includeLoopback?: boolean }} [options] - Pass `includeLoopback: false`
+ *   in the native app, where the server's own loopback address is unreachable.
  * @returns {string[]}
  */
-export function seedFromNetwork(network) {
+export function seedFromNetwork(network, { includeLoopback = true } = {}) {
   const added = [];
-  const push = (url) => { if (url && addKnownServer(url)) added.push(normalizeServerUrl(url)); };
+  const push = (url) => {
+    if (!url) return;
+    if (!includeLoopback && isLoopbackServerUrl(url)) return;
+    if (addKnownServer(url)) added.push(normalizeServerUrl(url));
+  };
   push(network?.local);
   push(network?.canonical);
   push(network?.network); // legacy alias for canonical

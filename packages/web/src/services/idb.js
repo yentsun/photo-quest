@@ -9,12 +9,13 @@
  *  - media   — mirrors the `media` SQL table (keyPath: id)
  *  - folders — mirrors the `folders` SQL table plus server-computed fields
  *              (parentId, subtreeCounts, previewMediaId)
+ *  - thumbs  — client-generated preview Blobs, keyed by thumbCacheKey()
  */
 
 import { dayKeyForMedia, UNKNOWN_DAY } from '../utils/timeline.js';
 
 const DB_NAME = 'media-browser';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 /** Singleton DB connection, initialised on first call to openDB(). */
 let _db = null;
@@ -48,6 +49,11 @@ function openDB() {
         const store = db.createObjectStore('folders', { keyPath: 'id' });
         store.createIndex('path',     'path',     { unique: true });
         store.createIndex('parentId', 'parentId', { unique: false });
+      }
+
+      /* thumbs store — client-generated preview Blobs (key = thumbCacheKey). */
+      if (!db.objectStoreNames.contains('thumbs')) {
+        db.createObjectStore('thumbs');
       }
     };
 
@@ -129,6 +135,60 @@ export async function idbPutManyMedia(items) {
   if (!items?.length) return;
   const db = await openDB();
   return putMany(db, 'media', items);
+}
+
+// ---------------------------------------------------------------------------
+// Preview thumbnails
+// ---------------------------------------------------------------------------
+
+/**
+ * Read a cached preview Blob by its thumbCacheKey.
+ * @param {string} key
+ * @returns {Promise<Blob|null>}
+ */
+export async function idbGetThumb(key) {
+  const db = await openDB();
+  if (!db.objectStoreNames.contains('thumbs')) return null;
+  const tx = db.transaction('thumbs', 'readonly');
+  const blob = await req2p(tx.objectStore('thumbs').get(key));
+  return blob instanceof Blob ? blob : null;
+}
+
+/**
+ * Store a preview Blob under its thumbCacheKey.
+ * @param {string} key
+ * @param {Blob} blob
+ * @returns {Promise<void>}
+ */
+export async function idbPutThumb(key, blob) {
+  const db = await openDB();
+  if (!db.objectStoreNames.contains('thumbs')) return;
+  await new Promise((resolve, reject) => {
+    const tx = db.transaction('thumbs', 'readwrite');
+    tx.objectStore('thumbs').put(blob, key);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+/**
+ * Delete cached previews whose key satisfies `predicate`.
+ * @param {(key: string) => boolean} predicate
+ */
+export async function idbDeleteThumbsWhere(predicate) {
+  const db = await openDB();
+  if (!db.objectStoreNames.contains('thumbs')) return;
+  const store = db.transaction('thumbs', 'readwrite').objectStore('thumbs');
+  const req = store.openKeyCursor();
+  await new Promise((resolve, reject) => {
+    req.onsuccess = () => {
+      const cursor = req.result;
+      if (!cursor) { resolve(); return; }
+      if (predicate(String(cursor.key))) store.delete(cursor.key);
+      cursor.continue();
+    };
+    req.onerror = () => reject(req.error);
+  });
 }
 
 /**
@@ -374,16 +434,17 @@ export async function idbGetFolders() {
 }
 
 /**
- * Purge the entire media-browser IndexedDB cache (media + folders stores).
- * Used by the "Clean cache" action so the UI re-fetches fresh data from the
- * server instead of showing stale snapshots from a previous connection.
+ * Purge the entire media-browser IndexedDB cache (media, folders and thumbs
+ * stores). Used by the "Clean cache" action so the UI re-fetches fresh data
+ * from the server instead of showing stale snapshots from a previous
+ * connection.
  *
  * @returns {Promise<void>}
  */
 export async function idbClearCache() {
   const db = await openDB();
   await Promise.all(
-    ['media', 'folders'].map((storeName) =>
+    ['media', 'folders', 'thumbs'].map((storeName) =>
       new Promise((resolve, reject) => {
         if (!db.objectStoreNames.contains(storeName)) return resolve();
         const tx = db.transaction(storeName, 'readwrite');

@@ -34,9 +34,32 @@ populates with every reachable address:
 ```
 
 On first launch (no server configured) the app shows a **Connect** screen that
-offers local / LAN / WireGuard addresses from `/network`, plus manual input. The
-chosen base is persisted (`photoquest.apiBase` in localStorage) and used by every
-API call, media/stream/thumb URL, and SSE connection.
+lists saved servers and reachable addresses from `/network`, offers **Scan QR
+code** (reads the QR in the desktop sidebar) and manual input. The chosen base
+is persisted (`photoquest.apiBase` in localStorage) and used by every API call,
+media/stream URL, and SSE connection. QR scanning needs the camera;
+`sync` and `copy` add the `CAMERA` permission to the generated Android manifest
+and `NSCameraUsageDescription` to the iOS `Info.plist` automatically.
+
+## Receiving shares (Android)
+
+The Android app appears in the system share sheet for images, videos, and
+`text/plain` links. `sync` and `copy` patch the generated project with
+`ACTION_SEND` / `ACTION_SEND_MULTIPLE` intent filters, a local `ShareTarget`
+plugin, and the `MainActivity` wiring that forwards intents into it.
+
+Shared images and videos are uploaded straight from Android's content URI to
+`POST /media/upload` (raw binary stream); shared `http(s)` links are fetched by
+the app, accepted when they return an image or video, and uploaded the same
+way. The server writes them to `UPLOAD_DIR` (default `~/PhotoQuest/Uploads`)
+and queues only the new file for import, so the items land in the library and
+the normal progress toaster tracks them. Shared files are copied to app cache
+and the queue is persisted, so uploads wait while no server is configured and
+retry after a transient failure or process restart. Rejected items (unsupported
+shares or 4xx responses) are dropped with an error toast.
+
+iOS does not yet have a share extension; receiving shares there needs a
+separate Share Extension target.
 
 ## Prerequisites
 
@@ -88,6 +111,74 @@ pnpm --filter @photo-quest/capacitor open:ios
 pnpm --filter @photo-quest/capacitor build:android   # or build:ios
 ```
 
+## Signed release build
+
+Icons and splash come from `packages/capacitor/assets/`: `logo.png`
+512×512 and `splash.png` 2732×2732. `logo.png` is named for the generator's
+easy mode so it produces the legacy and adaptive launcher icons (with a white
+background) as well as the splash drawables, which `splash.png` then replaces
+with the custom artwork. The largest generated icon is 432×432 and the largest
+splash drawable 1280×720, so neither source is upscaled; if iOS assets are
+ever added, the 1024×1024 AppIcon needs a bigger `logo.png`. The signed release
+script regenerates the native resources on every build; for debug builds run
+it by hand after adding the Android project or changing the artwork:
+
+```sh
+pnpm --filter @photo-quest/capacitor assets
+```
+
+Create the signing key once (it is git-ignored; back it up — losing it prevents
+installing updates over an existing app). Google Play requires the upload
+certificate subject to carry all six of `CN`, `OU`, `O`, `L`, `ST`, `C`:
+
+```sh
+keytool -genkeypair -keystore packages/capacitor/release.keystore \
+  -alias photoquest -keyalg RSA -keysize 4096 -validity 10000 \
+  -dname "CN=Photo Quest, OU=Photo Quest, O=Photo Quest, L=City, ST=State, C=US"
+```
+
+Then create `packages/capacitor/keystore.properties` (git-ignored):
+
+```properties
+storeFile=release.keystore
+storePassword=…
+keyAlias=photoquest
+keyPassword=…
+```
+
+Build a signed package (the script regenerates the icons and splash, rebuilds
+the web assets, runs `cap sync`, and spawns the signer without a shell; the
+passwords appear in the spawned process arguments while it runs):
+
+```sh
+pnpm --filter @photo-quest/capacitor release:android       # APK
+pnpm --filter @photo-quest/capacitor release:android:aab   # AAB for Play
+```
+
+Outputs: `android/app/build/outputs/apk/release/app-release-signed.apk` and
+`android/app/build/outputs/bundle/release/app-release-signed.aab`. APKs are
+built and signed by `cap build` through `apksigner` (v2/v3, required by target
+SDK 30+). Bundles are built with Gradle and signed by the script with
+`jarsigner -sigalg SHA256withRSA -digestalg SHA-256`, because `cap build`
+would jar-sign them with SHA-1, which Google Play rejects.
+
+### Install and distribute
+
+```sh
+adb install -r packages/capacitor/android/app/build/outputs/apk/release/app-release-signed.apk
+```
+
+Debug builds are signed with a different key, so a release APK cannot update
+an installed debug app — uninstall it first (`adb uninstall com.photoquest.app`).
+The Samsung Auto Blocker caveat in the command-line section below applies to
+either install. The AAB is not installed directly: upload it to Play Console
+as an internal-testing release, and Play re-signs and delivers the split APKs
+under the app signing key. Every Play upload must raise the version code, so
+bump `package.json`'s `version` before building: the release script writes
+`versionCode` (MAJOR×10000 + MINOR×100 + PATCH) and `versionName` into
+`android/app/build.gradle`, since that project is regenerated from template
+defaults.
+
 ## Android from the command line (no Android Studio)
 
 The debug APK builds with the Android command-line tools alone. Versions used
@@ -113,8 +204,7 @@ android sdk install build-tools/35.0.0
 Point `JAVA_HOME` at JDK 21, build, and sideload:
 
 ```sh
-pnpm --filter @photo-quest/web build
-pnpm --filter @photo-quest/capacitor exec cap sync
+pnpm --filter @photo-quest/capacitor sync
 packages/capacitor/android/gradlew.bat -p packages/capacitor/android assembleDebug
 adb install -r packages/capacitor/android/app/build/outputs/apk/debug/app-debug.apk
 ```
@@ -156,23 +246,22 @@ are small, and releases keep the install offline-capable. If Live Update is
 adopted, pin the channel, sign bundles where the plugin supports it, and keep
 the last known-good one.
 
-## Alternative: PWA over a private HTTPS origin
+## Why not a private-origin PWA
 
-A browser PWA needs a trusted HTTPS origin, which the wrapper avoids. If a
-browser install is still wanted, put a private origin in front of the same
-server (same-origin, so no CORS or client rewrite):
-
-- **Tailscale:** enable HTTPS certificates for the tailnet and use the MagicDNS
-  name (`https://machine.<tailnet>.ts.net`).
-- **WireGuard + a domain:** issue a DNS-01 certificate and push the private IP
-  through the tunnel's DNS.
-
-Android only offers a PWA install from a trusted HTTPS origin; iOS "Add to Home
-Screen" works over HTTP, but its service worker needs HTTPS.
+Outside `localhost`, Chrome offers a PWA install only from a trusted HTTPS
+origin, so a private-origin PWA means putting a TLS terminator in front of the
+server — Tailscale HTTPS, WireGuard + DNS-01, and similar — and serving the
+whole app through it. This project does not run or front TLS for the
+plain-HTTP server, so that path is not supported. Desktop stays installable at
+`http://localhost` (see `packages/electron/README.md`); the wrapper is the
+mobile install path.
 
 ## Known limitations
 
-- First launch in the native shell probes only `localhost:<port>` (the WebView
-  origin), so the server's LAN address must be entered manually the first time.
+- Receiving shares is Android-only; iOS requires adding a Share Extension
+  target (the web-side receiver is already platform-neutral).
+- First launch in the native shell has no saved servers and only probes
+  `localhost:<port>` (reachable via `adb reverse`), so the server's LAN address
+  must be scanned from the desktop QR code or entered manually the first time.
 - Guest/public Wi-Fi with client isolation drops phone → server TCP; use a
   trusted network or WireGuard.

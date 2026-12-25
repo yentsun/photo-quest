@@ -1,6 +1,7 @@
 import { useRef, useEffect } from 'react';
 import MediaCard from './MediaCard.jsx';
 import { Button, Icon } from '../ui/index.js';
+import { gridRevealKey } from '../../utils/gridReveal.js';
 
 /**
  * Render media as a flat grid, or as titled sections (e.g. Timeline days).
@@ -28,7 +29,7 @@ export default function MediaGrid({
   const sectionLoadersRef = useRef(new Map());
 
   const groups = sections ?? [{ key: 'all', items }];
-  const itemCount = groups.reduce((sum, group) => sum + group.items.length, 0);
+  const { itemCount, sectionCount } = gridRevealKey(groups);
 
   /* Re-arm the observer when content or section count grows: intersection
      notifications only fire when intersection changes, so a sentinel that
@@ -42,7 +43,7 @@ export default function MediaGrid({
     );
     observer.observe(sentinelRef.current);
     return () => observer.disconnect();
-  }, [onNearEnd, itemCount, groups.length]);
+  }, [onNearEnd, itemCount, sectionCount]);
 
   useEffect(() => {
     const observer = new IntersectionObserver((entries) => {

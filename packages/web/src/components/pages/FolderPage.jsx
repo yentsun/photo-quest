@@ -9,35 +9,13 @@ import { getPageCache, setPageCache, isPageCacheValid } from '../../utils/pageCa
 import usePersistedState from '../../hooks/usePersistedState.js';
 import useSwipePagination from '../../hooks/useSwipePagination.js';
 import { idbGetFolders, idbGetMedia } from '../../services/idb.js';
+import { applySort } from '../../utils/mediaSort.js';
 import { FolderCard, MediaCard } from '../media/index.js';
 import { EmptyState } from '../layout/index.js';
 import { Button, Icon, IconButton, Input, Loader, Modal } from '../ui/index.js';
 
 const PAGE_SIZE = 30;
 const FETCH_LIMIT = 10000;
-
-function byName(a, b) {
-  return a.title.localeCompare(b.title, undefined, { numeric: true, sensitivity: 'base' });
-}
-
-function applySort(items, sort) {
-  let result;
-  if (sort === 'filename') {
-    result = items.slice().sort(byName);
-  } else {
-    result = items.slice().sort((a, b) => {
-      const aDate = a.date_taken || a.created_at || '';
-      const bDate = b.date_taken || b.created_at || '';
-      const dateCompare = bDate.localeCompare(aDate);
-      if (dateCompare !== 0) return dateCompare;
-      const pathA = a.path || '', pathB = b.path || '';
-      return pathB.localeCompare(pathA);
-    });
-  }
-  const coverIdx = result.findIndex(m => /cover/i.test(m.title));
-  if (coverIdx > 0) result.unshift(result.splice(coverIdx, 1)[0]);
-  return result;
-}
 
 function getPageNumbers(current, total) {
   if (total <= 5) return Array.from({ length: total }, (_, i) => i);

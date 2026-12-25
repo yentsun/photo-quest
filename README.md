@@ -4,7 +4,7 @@ A self-hosted media library PWA for browsing, organizing, and enjoying your phot
 
 ## Features
 
-- **Cross-device access** - View your media library from any device on your network, as an installable PWA or via the QR code in the sidebar
+- **Cross-device access** - View your media library from any device on your network, via the QR code in the sidebar or the Capacitor mobile app
 - **Timeline** - Browse everything grouped by day, filter by a date range, and load more automatically as you scroll
 - **Native folder picker** - Add folders using your browser's file picker, with recursive indexing of multiple folders
 - **Tags** - Tag media and browse everything by tag
@@ -77,6 +77,8 @@ use `pnpm dev` instead.
 ### Accessing from other devices
 
 The network URL is shown in the header (e.g., `http://192.168.0.105:7837`). Open it on any device on your local network.
+
+PWA install is supported only from `http://localhost` (desktop), since the project does not run or front TLS. On phones, install the Capacitor wrapper (`packages/capacitor`); see its README for build and sideload steps.
 
 ### Refreshing the library
 
@@ -154,12 +156,12 @@ pnpm test
 
 ```
 packages/
-  shared/   - Shared constants, schema, routes
-  server/   - HTTP API server (kojo + node:sqlite) + scan worker thread
-  web/      - React PWA (Vite)
-  mcp/      - Model Context Protocol server (stdio, proxies the HTTP API)
-  tauri/    - Optional desktop app: tray + native WebView2 window (spawns the server)
-  capacitor/ - Native iOS/Android wrapper
+  shared/    - Shared constants, schema, routes
+  server/    - HTTP API server (kojo + node:sqlite) + scan worker thread
+  web/       - React PWA (Vite)
+  mcp/       - Model Context Protocol server (stdio, proxies the HTTP API)
+  tauri/     - Optional desktop app: tray + native WebView2 window (spawns the server)
+  capacitor/ - Mobile wrapper (Android/iOS install path)
 ```
 
 ## Supported formats

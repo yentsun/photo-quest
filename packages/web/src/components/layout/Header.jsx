@@ -5,6 +5,7 @@ import { clientRoutes } from '@photo-quest/shared';
 import { fetchNetworkInfo, getCachedCounts, refreshCounts, refreshFolderCount, refreshDuplicatesCount, refreshFailedCount } from '../../utils/api.js';
 import { addKnownServer, currentServerUrl, seedFromNetwork } from '../../services/serverPool.js';
 import { getApiBase } from '../../config/apiBase.js';
+import { isNativeApp } from '../../utils/platform.js';
 import { useRefresh } from '../../contexts/RefreshContext.jsx';
 import { Button, Icon, Modal } from '../ui/index.js';
 import ConnectionsModal from '../ConnectionsModal.jsx';
@@ -80,8 +81,9 @@ export default function Header({ collapsed, onToggle }) {
     fetchNetworkInfo()
       .then(info => {
         /* Register every address the server advertises (localhost, stable LAN
-           IP, tunnels) so the Connections view can offer them. */
-        seedFromNetwork(info);
+           IP, tunnels) so the Connections view can offer them. In the native
+           app the server's loopback address is unreachable from the phone. */
+        seedFromNetwork(info, { includeLoopback: !isNativeApp() });
         if (info.ip) {
           /* The port comes from the server's /network payload, not the page —
              in a bundled (Capacitor) shell the page origin is localhost. */
@@ -265,6 +267,9 @@ export default function Header({ collapsed, onToggle }) {
               <QRCodeSVG value={networkUrl} size={220} />
             </div>
             <p className="text-mut" style={{ fontSize: 'var(--fs-sm)', textAlign: 'center' }}>{networkUrl}</p>
+            <p className="text-mut" style={{ fontSize: 'var(--fs-sm)', textAlign: 'center' }}>
+              Scan this code with the Photo Quest mobile app to connect to this server.
+            </p>
             <Button
               variant="ghost"
               size="sm"
