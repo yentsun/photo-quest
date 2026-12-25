@@ -221,6 +221,7 @@ fn watch_library_changes(
 ) {
     thread::spawn(move || {
         let mut last = initial_library_path;
+        let mut failed_path: Option<Option<String>> = None;
         loop {
             thread::sleep(Duration::from_secs(1));
             if quitting.load(Ordering::SeqCst) {
@@ -233,7 +234,6 @@ fn watch_library_changes(
             if current == last {
                 continue;
             }
-            last = current.clone();
             append_log(
                 &log_file,
                 "tauri",
@@ -272,16 +272,19 @@ fn watch_library_changes(
                     false
                 }
             };
+            last = current.clone();
             if restarted {
+                failed_path = None;
                 let handle = app.clone();
                 let _ = app.run_on_main_thread(move || {
                     if let Some(window) = handle.get_webview_window("main") {
                         let _ = window.eval("window.location.reload()");
                     }
                 });
-            } else {
-                /* Don't retry the same failed path every tick; the user is told
-                   and a later settings change will try again. */
+            } else if failed_path.as_ref() != Some(&current) {
+                /* Show the error once per failed path; a later setting change
+                   (or re-saving the same path) retries. */
+                failed_path = Some(current);
                 let handle = app.clone();
                 let log_path = log_file.clone();
                 let _ = app.run_on_main_thread(move || {
@@ -293,7 +296,7 @@ fn watch_library_changes(
                         ))
                         .title("Photo Quest failed to restart")
                         .kind(MessageDialogKind::Error)
-                        .blocking_show();
+                        .show(|_| {});
                 });
             }
         }
