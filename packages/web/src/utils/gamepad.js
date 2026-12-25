@@ -28,6 +28,7 @@ export const GAMEPAD_ACTION = {
   FOLDER_NEXT: 'folderNext',
   TOGGLE_PLAY: 'togglePlay',
   LIKE: 'like',
+  DELETE: 'delete',
   EXIT: 'exit',
 };
 
@@ -40,7 +41,7 @@ const DPAD = { up: 12, down: 13, left: 14, right: 15 };
 /* [button index, action] in the order they are reported. */
 const BUTTON_MAP = [
   [0, GAMEPAD_ACTION.LIKE],        /* A */
-  [1, GAMEPAD_ACTION.EXIT],        /* B */
+  [1, GAMEPAD_ACTION.DELETE],      /* B */
   [2, GAMEPAD_ACTION.TOGGLE_PLAY], /* X */
   [9, GAMEPAD_ACTION.EXIT],        /* Start */
 ];

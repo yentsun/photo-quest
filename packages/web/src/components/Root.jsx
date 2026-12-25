@@ -9,6 +9,7 @@ import { fetchJobs, cancelScan, purgeMedia } from '../utils/api.js';
 import { discoverServer, redirectToServer } from '../services/serverPool.js';
 import { resolveApiUrl } from '../config/apiBase.js';
 import ShareReceiver from './ShareReceiver.jsx';
+import GamepadIndicator from './GamepadIndicator.jsx';
 import { JOB_STATUS } from '@photo-quest/shared';
 
 /**
@@ -384,6 +385,7 @@ export default function Root() {
       </div>
       <RefreshToaster />
       <ShareReceiver />
+      <GamepadIndicator />
     </div>
   );
 }

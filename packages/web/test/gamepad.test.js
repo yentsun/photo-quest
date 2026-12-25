@@ -66,21 +66,20 @@ test('gamepad mapping', async (t) => {
     t.assert.equal(press(state, {}, [-0.9, 0.9]), null);
   });
 
-  await t.test('face buttons map to like, play and exit on press', (t) => {
+  await t.test('face buttons map to like, delete, play and exit on press', (t) => {
     const state = createGamepadState();
     t.assert.equal(press(state, { 0: 1 }), GAMEPAD_ACTION.LIKE);
     t.assert.equal(press(state, { 0: 1 }), null);
     t.assert.equal(press(state, { 0: 1, 2: 1 }), GAMEPAD_ACTION.TOGGLE_PLAY);
     t.assert.equal(press(state, { 0: 1, 2: 1 }), null);
-    t.assert.equal(press(state, { 1: 1 }), GAMEPAD_ACTION.EXIT);
+    t.assert.equal(press(state, { 1: 1 }), GAMEPAD_ACTION.DELETE);
     t.assert.equal(press(state, { 1: 1 }), null);
   });
 
-  await t.test('B and Start both exit, and an unplugged pad releases held edges', (t) => {
+  await t.test('Start exits and an unplugged pad releases held edges', (t) => {
     const state = createGamepadState();
-    t.assert.equal(press(state, { 1: 1 }), GAMEPAD_ACTION.EXIT);
+    t.assert.equal(press(state, { 9: 1 }), GAMEPAD_ACTION.EXIT);
     t.assert.equal(state.poll(null), null);
-    t.assert.equal(press(state, { 1: 1 }), GAMEPAD_ACTION.EXIT);
     t.assert.equal(press(state, { 9: 1 }), GAMEPAD_ACTION.EXIT);
   });
 
@@ -98,3 +97,4 @@ test('gamepad mapping', async (t) => {
     t.assert.equal(press(state, { 15: 1 }, [1, 0]), GAMEPAD_ACTION.NEXT);
   });
 });
+

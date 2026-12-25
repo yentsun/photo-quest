@@ -890,15 +890,58 @@ export default function MediaPage() {
     navigate(navHome);
   }, [navigate, navHome]);
 
+  /* Gamepad focus inside a confirmation dialog: move the focus ring between
+     the dialog's buttons, A activates the focused button, B/Start cancels. */
+  const modalButtons = useCallback(() => {
+    const dialog = document.querySelector('[role="dialog"]');
+    return dialog ? [...dialog.querySelectorAll('button')].filter(b => !b.disabled) : [];
+  }, []);
+  const handleModalGamepad = useCallback((action) => {
+    const buttons = modalButtons();
+    if (buttons.length === 0) return;
+    const current = buttons.indexOf(document.activeElement);
+    switch (action) {
+      case GAMEPAD_ACTION.PREV:
+      case GAMEPAD_ACTION.FOLDER_PREV: {
+        const next = current <= 0 ? buttons.length - 1 : current - 1;
+        buttons[next].focus();
+        break;
+      }
+      case GAMEPAD_ACTION.NEXT:
+      case GAMEPAD_ACTION.FOLDER_NEXT: {
+        const next = current === -1 || current === buttons.length - 1 ? 0 : current + 1;
+        buttons[next].focus();
+        break;
+      }
+      case GAMEPAD_ACTION.LIKE: {
+        /* A: activate the focused button (default to the dialog's first). */
+        (buttons[current] || buttons[0]).click();
+        break;
+      }
+      case GAMEPAD_ACTION.DELETE:
+      case GAMEPAD_ACTION.EXIT:
+        /* B/Start cancels the dialog without acting. */
+        setShowDelete(false);
+        setShowMerge(false);
+        setShowInfo(false);
+        setShowMore(false);
+        break;
+      default: break;
+    }
+  }, [modalButtons]);
+
   /* Xbox controller navigation for the slideshow: D-pad / left stick move
      (left/right through the sequence, up/down through folder siblings),
-     A likes, X toggles video play, B or Start exits. */
+     A likes, B opens the delete confirmation, X toggles video play, Start exits. */
   const handleGamepadAction = useCallback((action) => {
     if (editingEffect) {
       if (action === GAMEPAD_ACTION.EXIT) cancelEffectEdit();
       return;
     }
-    if (showDelete || showMerge) return;
+    if (showDelete || showMerge || showInfo || showMore) {
+      handleModalGamepad(action);
+      return;
+    }
     switch (action) {
       case GAMEPAD_ACTION.PREV: goPrev(); break;
       case GAMEPAD_ACTION.NEXT: goNext(); break;
@@ -906,15 +949,19 @@ export default function MediaPage() {
       case GAMEPAD_ACTION.FOLDER_NEXT: goFolderNext(); break;
       case GAMEPAD_ACTION.TOGGLE_PLAY: playerRef.current?.togglePlay(); break;
       case GAMEPAD_ACTION.LIKE: handleLike(); break;
+      case GAMEPAD_ACTION.DELETE: setShowDelete(true); break;
       case GAMEPAD_ACTION.EXIT:
         if (inSlideshow) slideshow.stop();
         else goBack();
         break;
       default: break;
     }
-  }, [editingEffect, cancelEffectEdit, showDelete, showMerge, goPrev, goNext, goFolderPrev, goFolderNext, handleLike, inSlideshow, slideshow, goBack]);
+  }, [editingEffect, cancelEffectEdit, showDelete, showMerge, showInfo, showMore, handleModalGamepad, goPrev, goNext, goFolderPrev, goFolderNext, handleLike, inSlideshow, slideshow, goBack]);
 
-  useGamepadNavigation({ enabled: inSlideshow, onAction: handleGamepadAction });
+  /* Gamepad controls are active in a slideshow session and in the Liked viewer
+     (clicking a Liked item opens the normal viewer with the `liked` nav list).
+     Other viewer contexts are left alone for now. */
+  useGamepadNavigation({ enabled: inSlideshow || navSource === 'liked', onAction: handleGamepadAction });
 
   if (loading && !item) return <div className="page-loader"><Loader message={loadingMessage} /></div>;
 
