@@ -263,6 +263,14 @@ fn watch_library_changes(
     });
 }
 
+fn load_tray_icon(resource_dir: &Path) -> Option<tauri::image::Image<'static>> {
+    let path = resource_dir.join("web").join("dist").join("logo512.png");
+    let bytes = fs::read(path).ok()?;
+    let image = image::load_from_memory(&bytes).ok()?.to_rgba8();
+    let (width, height) = image.dimensions();
+    Some(tauri::image::Image::new_owned(image.into_raw(), width, height))
+}
+
 fn build_tray_menu(app: &AppHandle, launch_at_login: bool) -> tauri::Result<Menu<tauri::Wry>> {
     let open = MenuItem::with_id(app, "open", "Open Photo Quest", true, None::<&str>)?;
     let logs = MenuItem::with_id(app, "logs", "Server Logs", true, None::<&str>)?;
@@ -496,12 +504,11 @@ pub fn run() {
             launch_at_login.store(autostart_active, Ordering::SeqCst);
 
             let tray_menu = build_tray_menu(app.handle(), autostart_active)?;
+            let tray_icon = load_tray_icon(&resource_dir)
+                .or_else(|| app.default_window_icon().cloned())
+                .ok_or("missing default window icon")?;
             TrayIconBuilder::with_id("tray")
-                .icon(
-                    app.default_window_icon()
-                        .cloned()
-                        .ok_or("missing default window icon")?,
-                )
+                .icon(tray_icon)
                 .tooltip(format!("Photo Quest v{}", app.package_info().version))
                 .menu(&tray_menu)
                 .show_menu_on_left_click(false)
