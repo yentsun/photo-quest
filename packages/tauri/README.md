@@ -36,6 +36,10 @@ Output installer: `packages/tauri/src-tauri/target/release/bundle/nsis/*.exe`.
 The release workflow (`.github/workflows/build.yml`) builds the installer on `v*`
 tags and uploads it to GitHub Releases.
 
+There is no in-app auto-update: the app does not use `tauri-plugin-updater`,
+does not publish `latest.json`, and needs no signing keys. **Check for Updates**
+opens the GitHub releases page so the user downloads and runs the installer.
+
 ## Migrating from the Electron tray
 
 Electron builds no longer receive automatic updates (`latest.yml` is not published
