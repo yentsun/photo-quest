@@ -12,6 +12,14 @@ import { useRefresh } from '../../contexts/RefreshContext.jsx';
 import { fetchMedia, fetchMediaDays } from '../../utils/api.js';
 import { getPageCache, isPageCacheValid, setPageCache } from '../../utils/pageCache.js';
 import { formatDayLabel, UNKNOWN_DAY } from '../../utils/timeline.js';
+import {
+  canExtendDays,
+  createDayLoadTracker,
+  createRequestGate,
+  loadTransition,
+  sameRange,
+  settleDaysRequest,
+} from '../../utils/timelineLoad.js';
 import { MediaGrid } from '../media/index.js';
 import { EmptyState } from '../layout/index.js';
 import { DateRangePicker, Icon, Loader, Select } from '../ui/index.js';
@@ -47,8 +55,8 @@ export default function TimelinePage() {
   const daysLoadedRef = useRef(Boolean(previousCache));
   /* key -> token of the request currently loading that day. The token lets a
      superseded response avoid clearing a newer request's flag. */
-  const loadingDaysRef = useRef(new Map());
-  const requestRef = useRef(0);
+  const loadingDaysRef = useRef(createDayLoadTracker());
+  const requestGateRef = useRef(createRequestGate());
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -96,17 +104,15 @@ export default function TimelinePage() {
   );
 
   useEffect(() => {
-    const previous = lastFiltersRef.current;
-    const filtersChanged = !previous
-      || previous.from !== from
-      || previous.to !== to
-      || previous.typeParam !== typeParam;
-    const signalChanged = !previous || previous.signal !== signal;
+    const { filtersChanged, signalChanged } = loadTransition(
+      lastFiltersRef.current,
+      { from, to, typeParam, signal },
+    );
     if (!filtersChanged && !signalChanged) return undefined;
     lastFiltersRef.current = { from, to, typeParam, signal };
 
-    const requestId = requestRef.current + 1;
-    requestRef.current = requestId;
+    const requestId = requestGateRef.current.next();
+    const daysLoadedAtStart = daysLoadedRef.current;
 
     if (filtersChanged) {
       setLoading(true);
@@ -116,30 +122,32 @@ export default function TimelinePage() {
       setVisibleDayCount(1);
       dayOffsetsRef.current = {};
       daysLoadedRef.current = false;
-      loadingDaysRef.current = new Map();
+      loadingDaysRef.current.clear();
       setLoadingDays(new Set());
     }
 
     /* A signal-only run refreshes the day totals in the background without
        throwing away loaded items or the scroll position. */
-    fetchMediaDays({ from, to, type: typeParam })
-      .then((rows) => {
-        if (!mountedRef.current || requestId !== requestRef.current) return;
-        daysLoadedRef.current = true;
-        setDays(rows.map(row => ({ key: row.day, count: row.count })));
-        /* The winning request clears the loader and any stale error: a
-           signal-only run can replace the run that reset the filters. */
-        setError(null);
-        setLoading(false);
-      })
-      .catch((err) => {
-        if (!mountedRef.current || requestId !== requestRef.current) return;
-        setLoading(false);
-        /* An error state replaces whatever is on screen, so only surface the
-           failure when the current filters have no loaded result yet -- e.g. a
-           refresh superseded the initial request -- or the user changed them. */
-        if (filtersChanged || !daysLoadedRef.current) setError(err.message);
+    const settle = (outcome) => {
+      const result = settleDaysRequest({
+        mounted: mountedRef.current,
+        isCurrent: requestGateRef.current.isCurrent(requestId),
+        filtersChanged,
+        daysLoaded: daysLoadedAtStart,
+        ...outcome,
       });
+      if (!result) return;
+      if (result.loaded) daysLoadedRef.current = true;
+      if (result.days) setDays(result.days);
+      /* The winning request clears the loader and any stale error: a
+         signal-only run can replace the run that reset the filters. */
+      if ('error' in result) setError(result.error);
+      if (result.loading !== undefined) setLoading(result.loading);
+    };
+
+    fetchMediaDays({ from, to, type: typeParam })
+      .then((rows) => settle({ rows }))
+      .catch((err) => settle({ errorMessage: err.message }));
 
     return undefined;
   }, [from, to, typeParam, signal]);
@@ -153,9 +161,8 @@ export default function TimelinePage() {
     const offset = dayOffsetsRef.current[key] ?? 0;
     if (offset >= day.count) return;
 
-    const requestId = requestRef.current;
-    const token = {};
-    loadingDaysRef.current.set(key, token);
+    const requestId = requestGateRef.current.current();
+    const token = loadingDaysRef.current.start(key);
     setLoadingDays(new Set(loadingDaysRef.current.keys()));
 
     try {
@@ -168,7 +175,7 @@ export default function TimelinePage() {
         offset,
         skipCache: true,
       });
-      if (!mountedRef.current || requestId !== requestRef.current) return;
+      if (!mountedRef.current || !requestGateRef.current.isCurrent(requestId)) return;
 
       setDayItems((previous) => {
         const existing = previous[key] ?? [];
@@ -190,9 +197,8 @@ export default function TimelinePage() {
          response, otherwise the day would stay marked as loading and could
          never be fetched again. A newer request for the same day owns a
          different token, so its flag is left intact. */
-      if (loadingDaysRef.current.get(key) === token) {
-        loadingDaysRef.current.delete(key);
-        if (mountedRef.current) setLoadingDays(new Set(loadingDaysRef.current.keys()));
+      if (loadingDaysRef.current.finish(key, token) && mountedRef.current) {
+        setLoadingDays(new Set(loadingDaysRef.current.keys()));
       }
     }
   }, [days, typeParam]);
@@ -214,7 +220,7 @@ export default function TimelinePage() {
   const handleRangeChange = useCallback((next) => {
     /* Re-picking the applied range must not clear the page: the fetch effect
        compares values, so an equal range would never re-run it. */
-    if ((next?.start ?? null) === from && (next?.end ?? null) === to) return;
+    if (sameRange(next, { start: from, end: to })) return;
     setRange(next);
     setDays([]);
     setDayItems({});
@@ -298,9 +304,11 @@ export default function TimelinePage() {
   }), [days, visibleDayCount, dayItems, labels, collapsedDays, loadingDays, loadDay]);
 
   const lastSection = sections[sections.length - 1];
-  const canExtendDays = visibleDayCount < days.length
-    && Boolean(lastSection)
-    && (lastSection.items.length > 0 || lastSection.collapsed);
+  const canExtend = canExtendDays({
+    visibleDayCount,
+    dayCount: days.length,
+    lastSection,
+  });
 
   const loadMoreDays = useCallback(() => {
     setVisibleDayCount(count => Math.min(count + 1, days.length));
@@ -372,7 +380,7 @@ export default function TimelinePage() {
           sections={sections}
           onItemClick={openItem}
           onToggleSection={toggleDay}
-          onNearEnd={canExtendDays ? loadMoreDays : undefined}
+          onNearEnd={canExtend ? loadMoreDays : undefined}
         />
       )}
     </div>
