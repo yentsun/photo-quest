@@ -15,13 +15,37 @@ import { getPageCache } from '../../utils/pageCache.js';
 import { resolveApiUrl } from '../../config/apiBase.js';
 import { isVideoControlPress } from '../../utils/mediaMagnifier.js';
 import { readSavedSpeed, nextSpeed, saveSpeed } from '../../utils/playbackSpeed.js';
-import { applySort } from '../../utils/mediaSort.js';
 import useMediaMagnifier from '../../hooks/useMediaMagnifier.js';
+import useGamepadNavigation from '../../hooks/useGamepadNavigation.js';
+import { GAMEPAD_ACTION } from '../../utils/gamepad.js';
 
 const FETCH_LIMIT = 10000;
 
 /** Starting point when a photo has no effect yet. */
 const DEFAULT_EFFECT = { type: EFFECT_TYPE.RAYS, center: { x: 0.5, y: 0.5 }, radius: 0.15, count: effectCount(EFFECT_TYPE.RAYS).default };
+
+function byName(a, b) {
+  return a.title.localeCompare(b.title, undefined, { numeric: true, sensitivity: 'base' });
+}
+
+function applySort(items, sort = 'filename') {
+  let result;
+  if (sort === 'filename') {
+    result = items.slice().sort(byName);
+  } else {
+    result = items.slice().sort((a, b) => {
+      const aDate = a.date_taken || a.created_at || '';
+      const bDate = b.date_taken || b.created_at || '';
+      const dateCompare = bDate.localeCompare(aDate);
+      if (dateCompare !== 0) return dateCompare;
+      const pathA = a.path || '', pathB = b.path || '';
+      return pathB.localeCompare(pathA);
+    });
+  }
+  const coverIdx = result.findIndex(m => /cover/i.test(m.title));
+  if (coverIdx > 0) result.unshift(result.splice(coverIdx, 1)[0]);
+  return result;
+}
 
 function safeTags(tags) {
   if (Array.isArray(tags)) return tags;
@@ -856,6 +880,32 @@ export default function MediaPage() {
   const goBack = useCallback(() => {
     navigate(navHome);
   }, [navigate, navHome]);
+
+  /* Xbox controller navigation for the slideshow: D-pad / left stick move
+     (left/right through the sequence, up/down through folder siblings),
+     A likes, X toggles video play, B or Start exits. */
+  const handleGamepadAction = useCallback((action) => {
+    if (editingEffect) {
+      if (action === GAMEPAD_ACTION.EXIT) cancelEffectEdit();
+      return;
+    }
+    if (showDelete || showMerge) return;
+    switch (action) {
+      case GAMEPAD_ACTION.PREV: goPrev(); break;
+      case GAMEPAD_ACTION.NEXT: goNext(); break;
+      case GAMEPAD_ACTION.FOLDER_PREV: goFolderPrev(); break;
+      case GAMEPAD_ACTION.FOLDER_NEXT: goFolderNext(); break;
+      case GAMEPAD_ACTION.TOGGLE_PLAY: playerRef.current?.togglePlay(); break;
+      case GAMEPAD_ACTION.LIKE: handleLike(); break;
+      case GAMEPAD_ACTION.EXIT:
+        if (inSlideshow) slideshow.stop();
+        else goBack();
+        break;
+      default: break;
+    }
+  }, [editingEffect, cancelEffectEdit, showDelete, showMerge, goPrev, goNext, goFolderPrev, goFolderNext, handleLike, inSlideshow, slideshow, goBack]);
+
+  useGamepadNavigation({ enabled: inSlideshow, onAction: handleGamepadAction });
 
   if (loading && !item) return <div className="page-loader"><Loader message={loadingMessage} /></div>;
 
