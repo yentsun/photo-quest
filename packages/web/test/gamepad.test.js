@@ -32,6 +32,16 @@ test('gamepad mapping', async (t) => {
     t.assert.equal(press(state, { 12: 0, 13: 1 }), GAMEPAD_ACTION.FOLDER_NEXT);
   });
 
+  await t.test('stick jitter around the deadzone does not re-fire every frame', (t) => {
+    const state = createGamepadState();
+    const fired = [];
+    for (let i = 0; i < 60; i++) {
+      const x = i % 2 ? 0.3 : 0.55;
+      fired.push(press(state, {}, [x, 0]));
+    }
+    t.assert.deepEqual(fired.filter(Boolean), [GAMEPAD_ACTION.NEXT]);
+  });
+
   await t.test('left stick fires once and re-arms only after centring', (t) => {
     const state = createGamepadState();
     t.assert.equal(press(state, {}, [-0.9, 0]), GAMEPAD_ACTION.PREV);

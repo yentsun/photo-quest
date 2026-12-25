@@ -15,7 +15,9 @@
  */
 
 export const STICK_DEADZONE = 0.5;
-const STICK_REARM = 0.35;
+/* Re-arm only near centre, not near the deadzone: a stick resting at the rim
+   or jittering around the threshold would otherwise re-fire every other frame. */
+const STICK_REARM = 0.2;
 const BUTTON_DEADZONE = 0.5;
 
 /** Actions the viewer maps from controller input. */

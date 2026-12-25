@@ -155,10 +155,19 @@ export default function MediaPage() {
   const progressSecs = useJobProgress(item?.id);
 
   useEffect(() => {
+    /* Only follow the slideshow's current item while a slideshow is active.
+       When a session ends (`slideshow.stop()` / exit) this effect reruns with
+       `inSlideshow` false and `slideshow.current` null; without this guard it
+       would overwrite the item on screen with null and show "Media not found"
+       before the exit navigation lands. */
     if (!inSlideshow) return;
     const currentItem = withCachedEdits(slideshow.current);
-    setItem(currentItem);
-    setLoading(false);
+    /* Keep the current item when a slideshow has just stopped (current is
+       null) so the exit navigation lands without a blank not-found flash. */
+    if (currentItem) {
+      setItem(currentItem);
+      setLoading(false);
+    }
     if (currentItem?.folder_chain) {
       const chain = currentItem.folder_chain;
       setFolder(chain[chain.length - 1] || null);
