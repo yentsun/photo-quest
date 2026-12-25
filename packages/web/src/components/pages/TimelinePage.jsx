@@ -12,6 +12,7 @@ import { useRefresh } from '../../contexts/RefreshContext.jsx';
 import { fetchMedia, fetchMediaDays } from '../../utils/api.js';
 import { getPageCache, isPageCacheValid, setPageCache } from '../../utils/pageCache.js';
 import { formatDayLabel, UNKNOWN_DAY } from '../../utils/timeline.js';
+import { canExtendDays, createDayLoadTracker, loadTransition, sameRange } from '../../utils/timelineLoad.js';
 import { MediaGrid } from '../media/index.js';
 import { EmptyState } from '../layout/index.js';
 import { DateRangePicker, Icon, Loader, Select } from '../ui/index.js';
@@ -47,7 +48,7 @@ export default function TimelinePage() {
   const daysLoadedRef = useRef(Boolean(previousCache));
   /* key -> token of the request currently loading that day. The token lets a
      superseded response avoid clearing a newer request's flag. */
-  const loadingDaysRef = useRef(new Map());
+  const loadingDaysRef = useRef(createDayLoadTracker());
   const requestRef = useRef(0);
   const mountedRef = useRef(true);
 
@@ -96,12 +97,10 @@ export default function TimelinePage() {
   );
 
   useEffect(() => {
-    const previous = lastFiltersRef.current;
-    const filtersChanged = !previous
-      || previous.from !== from
-      || previous.to !== to
-      || previous.typeParam !== typeParam;
-    const signalChanged = !previous || previous.signal !== signal;
+    const { filtersChanged, signalChanged } = loadTransition(
+      lastFiltersRef.current,
+      { from, to, typeParam, signal },
+    );
     if (!filtersChanged && !signalChanged) return undefined;
     lastFiltersRef.current = { from, to, typeParam, signal };
 
@@ -116,7 +115,7 @@ export default function TimelinePage() {
       setVisibleDayCount(1);
       dayOffsetsRef.current = {};
       daysLoadedRef.current = false;
-      loadingDaysRef.current = new Map();
+      loadingDaysRef.current.clear();
       setLoadingDays(new Set());
     }
 
@@ -154,8 +153,7 @@ export default function TimelinePage() {
     if (offset >= day.count) return;
 
     const requestId = requestRef.current;
-    const token = {};
-    loadingDaysRef.current.set(key, token);
+    const token = loadingDaysRef.current.start(key);
     setLoadingDays(new Set(loadingDaysRef.current.keys()));
 
     try {
@@ -190,9 +188,8 @@ export default function TimelinePage() {
          response, otherwise the day would stay marked as loading and could
          never be fetched again. A newer request for the same day owns a
          different token, so its flag is left intact. */
-      if (loadingDaysRef.current.get(key) === token) {
-        loadingDaysRef.current.delete(key);
-        if (mountedRef.current) setLoadingDays(new Set(loadingDaysRef.current.keys()));
+      if (loadingDaysRef.current.finish(key, token) && mountedRef.current) {
+        setLoadingDays(new Set(loadingDaysRef.current.keys()));
       }
     }
   }, [days, typeParam]);
@@ -214,7 +211,7 @@ export default function TimelinePage() {
   const handleRangeChange = useCallback((next) => {
     /* Re-picking the applied range must not clear the page: the fetch effect
        compares values, so an equal range would never re-run it. */
-    if ((next?.start ?? null) === from && (next?.end ?? null) === to) return;
+    if (sameRange(next, { start: from, end: to })) return;
     setRange(next);
     setDays([]);
     setDayItems({});
@@ -298,9 +295,11 @@ export default function TimelinePage() {
   }), [days, visibleDayCount, dayItems, labels, collapsedDays, loadingDays, loadDay]);
 
   const lastSection = sections[sections.length - 1];
-  const canExtendDays = visibleDayCount < days.length
-    && Boolean(lastSection)
-    && (lastSection.items.length > 0 || lastSection.collapsed);
+  const canExtend = canExtendDays({
+    visibleDayCount,
+    dayCount: days.length,
+    lastSection,
+  });
 
   const loadMoreDays = useCallback(() => {
     setVisibleDayCount(count => Math.min(count + 1, days.length));
@@ -372,7 +371,7 @@ export default function TimelinePage() {
           sections={sections}
           onItemClick={openItem}
           onToggleSection={toggleDay}
-          onNearEnd={canExtendDays ? loadMoreDays : undefined}
+          onNearEnd={canExtend ? loadMoreDays : undefined}
         />
       )}
     </div>
