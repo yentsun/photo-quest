@@ -28,20 +28,43 @@ import {
 /** Maximum parallel decodes. */
 const MAX_GENERATORS = 3;
 
+/**
+ * Upper bound on a single preview job. `extractVideoFrame` waits on media
+ * events (`loadeddata` / `seeked`) that never fire for a codec the browser
+ * cannot decode or a server that ignores Range requests; without this bound
+ * one stalled job would hold a semaphore slot forever and block every later
+ * preview.
+ */
+const GENERATOR_TIMEOUT_MS = 8000;
+
 let activeGenerators = 0;
 const queue = [];
 const inFlight = new Map();
 const objectUrls = new Map();
 
-/** Run a generator job through the bounded semaphore. */
+/** Run a generator job through the bounded semaphore, bounded by a timeout. */
 function enqueue(fn) {
   return new Promise((resolve, reject) => {
     const run = () => {
+      let settled = false;
+      const finish = (ok, value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        activeGenerators--;
+        next();
+        if (ok) resolve(value);
+        else reject(value);
+      };
+      const timer = setTimeout(
+        () => finish(false, new Error('Preview generation timed out')),
+        GENERATOR_TIMEOUT_MS,
+      );
       activeGenerators++;
       fn().then(
-        (result) => { activeGenerators--; next(); resolve(result); },
-        (err) => { activeGenerators--; next(); reject(err); },
-      );
+        (result) => finish(true, result),
+        (err) => finish(false, err),
+      ).catch((err) => finish(false, err));
     };
     const next = () => {
       if (queue.length > 0) queue.shift()();
@@ -104,6 +127,7 @@ async function extractVideoFrame(url, time) {
   try {
     await new Promise((resolve, reject) => {
       let metadataSeen = false;
+      let finished = false;
 
       const cleanup = () => {
         video.removeEventListener('loadedmetadata', onMetadata);
@@ -113,16 +137,21 @@ async function extractVideoFrame(url, time) {
         video.removeEventListener('abort', onError);
       };
 
-      const onError = () => {
+      const finish = (err) => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timer);
         cleanup();
-        reject(new Error('Video could not be decoded'));
+        if (err) reject(err);
+        else resolve();
       };
+
+      const onError = () => finish(new Error('Video could not be decoded'));
 
       /* No custom frame: the first decoded frame is the preview. */
       const onData = () => {
         if (time != null) return;
-        cleanup();
-        resolve();
+        finish();
       };
 
       const onMetadata = () => {
@@ -132,14 +161,22 @@ async function extractVideoFrame(url, time) {
         const target = Number.isFinite(duration) && duration > 0
           ? Math.min(Math.max(0, time), Math.max(0, duration - 0.05))
           : Math.max(0, time);
-        video.currentTime = target;
+        try {
+          video.currentTime = target;
+        } catch {
+          finish(new Error('Video could not seek'));
+        }
       };
 
       const onSeeked = () => {
         if (video.readyState < 2) return;
-        cleanup();
-        resolve();
+        finish();
       };
+
+      const timer = setTimeout(
+        () => finish(new Error('Video preview timed out')),
+        GENERATOR_TIMEOUT_MS,
+      );
 
       video.addEventListener('loadedmetadata', onMetadata);
       video.addEventListener('loadeddata', onData);

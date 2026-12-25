@@ -34,7 +34,13 @@ export default memo(function MediaCard({ media, onClick, showLikes = true }) {
     <div className="media-card" ref={ref} onClick={() => onClick?.(media)}>
       <div className="media-card-frame">
         {visible ? (
-          <Thumb media={media} alt={media.title} onReady={setThumbReady} />
+          <Thumb
+            media={media}
+            alt={media.title}
+            className="media-card-thumb"
+            fallbackIconClassName="icon-xl text-mut"
+            onReady={setThumbReady}
+          />
         ) : (
           <div className="media-card-placeholder" />
         )}

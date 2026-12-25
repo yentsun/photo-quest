@@ -18,6 +18,7 @@ import { Icon } from '../ui/index.js';
  * @param {string} [props.className]
  * @param {number} [props.size] - fixed square size for tiny previews
  * @param {'image'|'video'|'list'|'folder'} [props.fallbackIcon]
+ * @param {string} [props.fallbackIconClassName] - icon classes for the fallback (default `icon-md text-mut`)
  * @param {(loaded: boolean) => void} [props.onReady]
  */
 export default memo(function Thumb({
@@ -26,6 +27,7 @@ export default memo(function Thumb({
   className = '',
   size,
   fallbackIcon,
+  fallbackIconClassName = 'icon-md text-mut',
   onReady,
 }) {
   const [url, setUrl] = useState(null);
@@ -36,16 +38,18 @@ export default memo(function Thumb({
   const thumbnailTime = type === MEDIA_TYPE.VIDEO ? media?.thumbnail_time ?? null : null;
 
   useEffect(() => {
-    if (!id) { setUrl(null); return undefined; }
+    if (!id) { setUrl(null); setFailed(false); return undefined; }
     let cancelled = false;
     setFailed(false);
-    setUrl(null);
     getThumbnail({ id, type, thumbnail_time: thumbnailTime })
       .then(({ url: nextUrl }) => {
         if (!cancelled) setUrl(nextUrl);
       })
       .catch(() => {
-        if (!cancelled) setFailed(true);
+        if (!cancelled) {
+          setUrl(null);
+          setFailed(true);
+        }
       });
     return () => { cancelled = true; };
   }, [id, type, thumbnailTime]);
@@ -60,7 +64,10 @@ export default memo(function Thumb({
         className={['thumb-fallback', className].filter(Boolean).join(' ')}
         style={size ? { width: size, height: size } : undefined}
       >
-        <Icon name={fallbackIcon || (type === MEDIA_TYPE.IMAGE ? 'image' : 'video')} className="icon-md text-mut" />
+        <Icon
+          name={fallbackIcon || (type === MEDIA_TYPE.IMAGE ? 'image' : 'video')}
+          className={fallbackIconClassName}
+        />
       </span>
     );
   }
