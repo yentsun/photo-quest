@@ -33,7 +33,6 @@ export function loadTransition(previous, current) {
  * Per-day loading tokens. A newer request for the same day owns a different
  * token, so a superseded response can still release its own claim without
  * clearing the flag of the request that replaced it.
- *
  */
 export function createDayLoadTracker() {
   const tokens = new Map();
@@ -90,8 +89,9 @@ export function createRequestGate() {
  *
  * `state` carries the flags captured when the request was issued (`filtersChanged`,
  * `daysLoaded`, `mounted`) and the outcome (`rows` or `errorMessage`). Returns
- * the fields the caller should commit and nothing when the request is stale,
- * unmounted, or when a background refresh failure must not replace content.
+ * the fields the caller should commit, `null` when the request is stale or
+ * unmounted, and only `{ loading: false }` when a background refresh failure
+ * must not replace loaded content.
  *
  * @param {{ mounted: boolean, isCurrent: boolean, filtersChanged: boolean, daysLoaded: boolean, rows?: Object[], errorMessage?: string }} state
  * @returns {{ loading?: boolean, error?: string|null, days?: Object[], loaded?: boolean } | null}
