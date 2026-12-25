@@ -55,11 +55,14 @@ fn append_log(log_file: &Path, tag: &str, message: &str) {
     }
 }
 
-fn read_settings(path: &Path) -> Value {
+fn read_settings_opt(path: &Path) -> Option<Value> {
     fs::read_to_string(path)
         .ok()
         .and_then(|raw| serde_json::from_str(&raw).ok())
-        .unwrap_or_else(|| Value::Object(Default::default()))
+}
+
+fn read_settings(path: &Path) -> Value {
+    read_settings_opt(path).unwrap_or_else(|| Value::Object(Default::default()))
 }
 
 fn write_settings(path: &Path, settings: &Value) {
@@ -136,6 +139,9 @@ fn spawn_server(
             .arg("boot.js")
             .current_dir(&server_dir)
             .env("SETTINGS_PATH", settings_path);
+        if let Some(path) = library_path {
+            command.env("DB_PATH", path);
+        }
     } else {
         server_dir = resource_dir.join("server");
         let bin_dir = resource_dir.join("bin");
@@ -152,7 +158,8 @@ fn spawn_server(
             .env("FFMPEG_BIN", bin_dir.join("ffmpeg.exe"))
             .env("FFPROBE_BIN", bin_dir.join("ffprobe.exe"))
             .env("DB_PATH", db_path)
-            .env("SETTINGS_PATH", settings_path);
+            .env("SETTINGS_PATH", settings_path)
+            .env("PHOTO_QUEST_CONFIG", resource_dir.join("config.json"));
     }
 
     append_log(
@@ -184,6 +191,76 @@ fn kill_server(server: &Arc<Mutex<Option<Child>>>) {
         }
         let _ = child.kill();
     }
+}
+
+fn watch_library_changes(
+    app: AppHandle,
+    server: Arc<Mutex<Option<Child>>>,
+    quitting: Arc<AtomicBool>,
+    log_file: PathBuf,
+    settings_path: PathBuf,
+    root_dir: PathBuf,
+    resource_dir: PathBuf,
+    dev: bool,
+    server_port: u16,
+    initial_library_path: Option<String>,
+) {
+    thread::spawn(move || {
+        let mut last = initial_library_path;
+        loop {
+            thread::sleep(Duration::from_secs(1));
+            if quitting.load(Ordering::SeqCst) {
+                return;
+            }
+            let Some(settings) = read_settings_opt(&settings_path) else {
+                continue;
+            };
+            let current = settings["libraryPath"].as_str().map(str::to_owned);
+            if current == last {
+                continue;
+            }
+            last = current.clone();
+            append_log(
+                &log_file,
+                "tauri",
+                &format!("library changed to {current:?}; restarting server"),
+            );
+            kill_server(&server);
+            match spawn_server(
+                dev,
+                &root_dir,
+                &resource_dir,
+                &settings_path,
+                current.as_deref(),
+                &log_file,
+            ) {
+                Ok(child) => {
+                    if let Ok(mut slot) = server.lock() {
+                        *slot = Some(child);
+                    }
+                    if wait_for_port(server_port, 120, &log_file) {
+                        let handle = app.clone();
+                        let _ = app.run_on_main_thread(move || {
+                            if let Some(window) = handle.get_webview_window("main") {
+                                let _ = window.eval("window.location.reload()");
+                            }
+                        });
+                    } else {
+                        append_log(
+                            &log_file,
+                            "tauri",
+                            "FATAL: restarted server did not open its port",
+                        );
+                    }
+                }
+                Err(err) => append_log(
+                    &log_file,
+                    "tauri",
+                    &format!("failed to restart server: {err}"),
+                ),
+            }
+        }
+    });
 }
 
 fn build_tray_menu(app: &AppHandle, launch_at_login: bool) -> tauri::Result<Menu<tauri::Wry>> {
@@ -371,6 +448,7 @@ pub fn run() {
 
             let settings = read_settings(&settings_path);
             let library_path = settings["libraryPath"].as_str().map(str::to_owned);
+            let initial_library_path = library_path.clone();
             let wanted_autostart = settings["launchAtLogin"].as_bool().unwrap_or(false);
 
             append_log(
@@ -440,6 +518,19 @@ pub fn run() {
                 })
                 .build(app)?;
 
+            watch_library_changes(
+                app.handle().clone(),
+                server.clone(),
+                quitting.clone(),
+                log_file.clone(),
+                settings_path.clone(),
+                root_dir.clone(),
+                resource_dir.clone(),
+                dev,
+                server_port,
+                initial_library_path,
+            );
+
             let handle = app.handle().clone();
             let quitting_for_thread = quitting.clone();
             let log_file_for_thread = log_file.clone();
@@ -457,6 +548,23 @@ pub fn run() {
                         "tauri",
                         "FATAL: server did not start in time",
                     );
+                    let handle_for_error = handle.clone();
+                    let log_for_error = log_file_for_thread.clone();
+                    let _ = handle.run_on_main_thread(move || {
+                        let state = handle_for_error.state::<AppState>();
+                        state.quitting.store(true, Ordering::SeqCst);
+                        kill_server(&state.server);
+                        handle_for_error
+                            .dialog()
+                            .message(format!(
+                                "The Photo Quest server did not start in time.\n\nLog file:\n{}",
+                                log_for_error.display()
+                            ))
+                            .title("Photo Quest failed to start")
+                            .kind(MessageDialogKind::Error)
+                            .blocking_show();
+                        handle_for_error.exit(1);
+                    });
                     return;
                 }
                 if quitting_for_thread.load(Ordering::SeqCst) {

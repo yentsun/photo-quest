@@ -35,3 +35,11 @@ Output installer: `packages/tauri/src-tauri/target/release/bundle/nsis/*.exe`.
 
 The release workflow (`.github/workflows/build.yml`) builds the installer on `v*`
 tags and uploads it to GitHub Releases.
+
+## Migrating from the Electron tray
+
+Electron builds no longer receive automatic updates (`latest.yml` is not published
+any more), and the Tauri NSIS package installs alongside the old Electron app
+rather than replacing it. Uninstall the old Electron **Photo Quest** first, then
+install the Tauri installer. Re-select the library in **Connections** if the old
+database lived inside the Electron install directory.
