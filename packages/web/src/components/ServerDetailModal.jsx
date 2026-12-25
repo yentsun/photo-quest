@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useRefresh } from '../contexts/RefreshContext.jsx';
 import { idbClearCache } from '../services/idb.js';
+import { releaseThumbnailUrls } from '../services/thumbnail.js';
 import {
   connectLibrary,
   downloadLibraryBackup,
@@ -36,13 +37,6 @@ function DeviceStorage({ device }) {
           <dt>Database</dt>
           <dd title="Includes the write-ahead log">
             {formatBytes(stats.db.bytes + stats.db.walBytes + stats.db.shmBytes)}
-          </dd>
-        </div>
-        <div className="storage-row">
-          <dt>Thumbnails</dt>
-          <dd>
-            {formatBytes(stats.thumbs.bytes)}
-            <span className="storage-row-note"> · {stats.thumbs.count.toLocaleString()} files</span>
           </dd>
         </div>
         <div className="storage-row">
@@ -161,6 +155,7 @@ export default function ServerDetailModal({ device, onClose }) {
     setCacheStatus({ loading: true });
     try {
       await idbClearCache();
+      releaseThumbnailUrls();
       resetMediaCaches();
       setCacheStatus({ success: true });
       bump();

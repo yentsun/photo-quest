@@ -134,7 +134,7 @@ export function registerTools(server, client) {
 
   defineTool(server, 'get_storage', {
     title: 'Get storage usage',
-    description: 'Report disk usage for the database, thumbnails, transcodes, and originals, plus free space on each volume.',
+    description: 'Report disk usage for the database, transcodes, and originals, plus free space on each volume.',
     annotations: READ_ONLY,
   }, () => client.getStorage());
 

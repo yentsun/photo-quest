@@ -30,7 +30,7 @@ function deviceSummary(device) {
   if (device.status === ERROR) return 'Unreachable';
   const { stats } = device;
   const dbBytes = stats.db.bytes + stats.db.walBytes + stats.db.shmBytes;
-  const onDisk = dbBytes + stats.thumbs.bytes + stats.transcodes.bytes + stats.originals.bytes;
+  const onDisk = dbBytes + stats.transcodes.bytes + stats.originals.bytes;
   return `${formatBytes(onDisk)} on disk · ${stats.originals.count.toLocaleString()} items`;
 }
 

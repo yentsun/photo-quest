@@ -2,10 +2,10 @@
  * @file Disk usage stats and library backup helpers.
  *
  * Powers the Storage section of the Connections modal: it reports how much
- * space the database, generated thumbnails, transcoded outputs and the
- * original media occupy, plus the free space left on every volume those files
- * live on. It also produces the two downloadable backups — a consistent
- * snapshot of the SQLite database and a manifest of every media record.
+ * space the database, transcoded outputs and the original media occupy, plus
+ * the free space left on every volume those files live on. It also produces
+ * the two downloadable backups — a consistent snapshot of the SQLite database
+ * and a manifest of every media record.
  *
  * Everything here is read-only with respect to the library; the only file
  * written is the temporary database snapshot, which the caller removes.
@@ -14,7 +14,6 @@
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { DB_PATH } from './db.js';
-import { THUMBS_DIR } from './paths.js';
 
 /**
  * Rows stat'ed concurrently while summing file sizes. Stat calls queue on the
@@ -169,25 +168,23 @@ export function collectVolumeRoots(db, dbPath = DB_PATH) {
 /**
  * Collect the whole storage report shown by the Storage section.
  *
- * Bytes for the database, thumbnails and transcoded outputs are read from
- * disk; the original media total comes from the `size` column captured at scan
- * time, so it costs a single aggregate rather than a stat per file.
+ * Bytes for the database and transcoded outputs are read from disk; the
+ * original media total comes from the `size` column captured at scan time, so
+ * it costs a single aggregate rather than a stat per file.
  *
- * @param {{ db: import('node:sqlite').DatabaseSync, dbPath?: string, thumbsDir?: string }} options
+ * @param {{ db: import('node:sqlite').DatabaseSync, dbPath?: string }} options
  * @returns {Promise<{
  *   db: { path: string, dir: string, bytes: number, walBytes: number, shmBytes: number },
- *   thumbs: { path: string, bytes: number, count: number },
  *   transcodes: { bytes: number, count: number },
  *   originals: { bytes: number, count: number, images: number, videos: number },
  *   volumes: Array<{ path: string, total: number, free: number, used: number }>
  * }>}
  */
-export async function collectStorageStats({ db, dbPath = DB_PATH, thumbsDir = THUMBS_DIR }) {
-  const [dbBytes, walBytes, shmBytes, thumbs] = await Promise.all([
+export async function collectStorageStats({ db, dbPath = DB_PATH }) {
+  const [dbBytes, walBytes, shmBytes] = await Promise.all([
     fileSize(dbPath),
     fileSize(`${dbPath}-wal`),
     fileSize(`${dbPath}-shm`),
-    dirStats(thumbsDir),
   ]);
 
   const transcodedPaths = db.prepare(
@@ -213,7 +210,6 @@ export async function collectStorageStats({ db, dbPath = DB_PATH, thumbsDir = TH
 
   return {
     db: { path: dbPath, dir: path.dirname(dbPath), bytes: dbBytes, walBytes, shmBytes },
-    thumbs: { path: thumbsDir, ...thumbs },
     transcodes,
     originals,
     volumes,

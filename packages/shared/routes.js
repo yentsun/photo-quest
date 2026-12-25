@@ -174,8 +174,8 @@ export const apiRoutes = {
   /** GET  -- Current library status (connected DB path, name, item counts). */
   libraryStatus: '/library',
 
-  /** GET  -- Disk usage stats for the library (database, thumbnails,
-   *  transcoded outputs, originals) plus free space per involved volume. */
+  /** GET  -- Disk usage stats for the library (database, transcoded
+   *  outputs, originals) plus free space per involved volume. */
   storage: '/storage',
 
   /** GET  -- Download a consistent snapshot of the library database. */
