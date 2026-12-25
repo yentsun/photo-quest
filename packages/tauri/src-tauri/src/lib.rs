@@ -55,10 +55,13 @@ fn append_log(log_file: &Path, tag: &str, message: &str) {
     }
 }
 
+fn parse_json(raw: &str) -> Option<Value> {
+    let raw = raw.trim_start_matches('\u{feff}');
+    serde_json::from_str(raw).ok()
+}
+
 fn read_settings_opt(path: &Path) -> Option<Value> {
-    fs::read_to_string(path)
-        .ok()
-        .and_then(|raw| serde_json::from_str(&raw).ok())
+    fs::read_to_string(path).ok().and_then(|raw| parse_json(&raw))
 }
 
 fn read_settings(path: &Path) -> Value {
@@ -70,14 +73,19 @@ fn write_settings(path: &Path, settings: &Value) {
         let _ = fs::create_dir_all(parent);
     }
     if let Ok(raw) = serde_json::to_string_pretty(settings) {
-        let _ = fs::write(path, raw);
+        /* Write via a temp file + rename so a concurrent reader (the server's
+           /library/connect) never sees a half-written file. */
+        let tmp = path.with_extension("json.tmp");
+        if fs::write(&tmp, raw).is_ok() {
+            let _ = fs::rename(&tmp, path);
+        }
     }
 }
 
 fn read_config(root: &Path) -> (u16, u16) {
     let config: Value = fs::read_to_string(root.join("config.json"))
         .ok()
-        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .and_then(|raw| parse_json(&raw))
         .unwrap_or_else(|| Value::Object(Default::default()));
     let server_port = config["serverPort"]
         .as_u64()
@@ -232,7 +240,7 @@ fn watch_library_changes(
                 &format!("library changed to {current:?}; restarting server"),
             );
             kill_server(&server);
-            match spawn_server(
+            let restarted = match spawn_server(
                 dev,
                 &root_dir,
                 &resource_dir,
@@ -245,25 +253,48 @@ fn watch_library_changes(
                         *slot = Some(child);
                     }
                     if wait_for_port(server_port, 120, &log_file) {
-                        let handle = app.clone();
-                        let _ = app.run_on_main_thread(move || {
-                            if let Some(window) = handle.get_webview_window("main") {
-                                let _ = window.eval("window.location.reload()");
-                            }
-                        });
+                        true
                     } else {
                         append_log(
                             &log_file,
                             "tauri",
                             "FATAL: restarted server did not open its port",
                         );
+                        false
                     }
                 }
-                Err(err) => append_log(
-                    &log_file,
-                    "tauri",
-                    &format!("failed to restart server: {err}"),
-                ),
+                Err(err) => {
+                    append_log(
+                        &log_file,
+                        "tauri",
+                        &format!("failed to restart server: {err}"),
+                    );
+                    false
+                }
+            };
+            if restarted {
+                let handle = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    if let Some(window) = handle.get_webview_window("main") {
+                        let _ = window.eval("window.location.reload()");
+                    }
+                });
+            } else {
+                /* Don't retry the same failed path every tick; the user is told
+                   and a later settings change will try again. */
+                let handle = app.clone();
+                let log_path = log_file.clone();
+                let _ = app.run_on_main_thread(move || {
+                    handle
+                        .dialog()
+                        .message(format!(
+                            "The Photo Quest server failed to restart.\n\nLog file:\n{}",
+                            log_path.display()
+                        ))
+                        .title("Photo Quest failed to restart")
+                        .kind(MessageDialogKind::Error)
+                        .blocking_show();
+                });
             }
         }
     });
@@ -475,15 +506,32 @@ pub fn run() {
                 ),
             );
 
-            let child = spawn_server(
+            let child = match spawn_server(
                 dev,
                 &root_dir,
                 &resource_dir,
                 &settings_path,
                 library_path.as_deref(),
                 &log_file,
-            )
-            .map_err(|err| format!("failed to start Photo Quest server: {err}"))?;
+            ) {
+                Ok(child) => child,
+                Err(err) => {
+                    append_log(
+                        &log_file,
+                        "tauri",
+                        &format!("FATAL: failed to start Photo Quest server: {err}"),
+                    );
+                    app.dialog()
+                        .message(format!(
+                            "The Photo Quest server could not be started.\n\n{err}\n\nLog file:\n{}",
+                            log_file.display()
+                        ))
+                        .title("Photo Quest failed to start")
+                        .kind(MessageDialogKind::Error)
+                        .blocking_show();
+                    return Err(format!("failed to start Photo Quest server: {err}").into());
+                }
+            };
 
             let server = Arc::new(Mutex::new(Some(child)));
             let quitting = Arc::new(AtomicBool::new(false));
