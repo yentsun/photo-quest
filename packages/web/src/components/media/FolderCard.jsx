@@ -1,8 +1,9 @@
 import { memo, useState, useRef, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { getThumbUrl, renameFolder } from '../../utils/api.js';
+import { renameFolder } from '../../utils/api.js';
 import { useRefresh } from '../../contexts/RefreshContext.jsx';
 import { Icon } from '../ui/index.js';
+import Thumb from './Thumb.jsx';
 
 export default memo(function FolderCard({ folder }) {
   const navigate = useNavigate();
@@ -12,7 +13,9 @@ export default memo(function FolderCard({ folder }) {
   const [editing, setEditing] = useState(false);
   const [nameInput, setNameInput] = useState('');
   const inputRef = useRef(null);
-  const thumbnailUrl = folder.previewMediaId ? getThumbUrl(folder.previewMediaId, folder.thumbnailTime) : null;
+  const previewMedia = folder.previewMediaId
+    ? { id: folder.previewMediaId, thumbnail_time: folder.thumbnailTime }
+    : null;
   const imageCount = folder.subtreeImageCount ?? folder.imageCount ?? 0;
   const videoCount = folder.subtreeVideoCount ?? folder.videoCount ?? 0;
 
@@ -46,8 +49,8 @@ export default memo(function FolderCard({ folder }) {
   return (
     <div className="folder-card" onClick={() => !editing && navigate(`/folder/${folder.id}`)}>
         <div className="folder-card-frame">
-          {thumbnailUrl ? (
-            <img src={thumbnailUrl} alt={displayName} loading="lazy" />
+          {previewMedia ? (
+            <Thumb media={previewMedia} alt={displayName} />
           ) : (
             <div className="folder-card-empty">
               <Icon name="folder" className="icon-2xl text-mut" />

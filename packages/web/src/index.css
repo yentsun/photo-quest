@@ -553,6 +553,10 @@ body {
 }
 .duplicate-thumb-fallback { display: flex; align-items: center; justify-content: center; }
 
+/* Client-generated preview placeholder / icon fallback (Thumb component). */
+.thumb-loading { display: block; background: var(--sol-dim); }
+.thumb-fallback { display: flex; align-items: center; justify-content: center; }
+
 /* ─── Checkbox ─── */
 .checkbox { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; user-select: none; }
 .checkbox input[type='checkbox'] { width: 16px; height: 16px; accent-color: var(--sol-accent); cursor: pointer; }

@@ -3,6 +3,7 @@ import { Modal, Button, Icon, Input, Badge } from './ui/index.js';
 import { getApiBase, setApiBase } from '../config/apiBase.js';
 import { useRefresh } from '../contexts/RefreshContext.jsx';
 import { idbClearCache } from '../services/idb.js';
+import { releaseThumbnailUrls } from '../services/thumbnail.js';
 import { resetMediaCaches } from '../utils/api.js';
 import {
   getKnownServers,
@@ -113,6 +114,7 @@ export default function ConnectionsModal({ open, onClose }) {
     setCacheStatus({ loading: true });
     try {
       await idbClearCache();
+      releaseThumbnailUrls();
       resetMediaCaches();
       bump();
       setCacheStatus({ success: true });

@@ -1,7 +1,7 @@
 import { memo, useState, useRef, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { getThumbUrl } from '../../utils/api.js';
 import { Icon } from '../ui/index.js';
+import Thumb from './Thumb.jsx';
 
 export default memo(function TagCard({ tag, count, previewMediaId, previewThumbnailTime }) {
   const navigate = useNavigate();
@@ -19,13 +19,15 @@ export default memo(function TagCard({ tag, count, previewMediaId, previewThumbn
     return () => obs.disconnect();
   }, []);
 
-  const thumbnailUrl = visible && previewMediaId ? getThumbUrl(previewMediaId, previewThumbnailTime) : null;
+  const previewMedia = visible && previewMediaId
+    ? { id: previewMediaId, thumbnail_time: previewThumbnailTime }
+    : null;
 
   return (
     <div className="folder-card" ref={ref} onClick={() => navigate(`/tags/${encodeURIComponent(tag)}`)}>
       <div className="folder-card-frame">
-        {thumbnailUrl ? (
-          <img src={thumbnailUrl} alt={tag} />
+        {previewMedia ? (
+          <Thumb media={previewMedia} alt={tag} />
         ) : (
           <div className="folder-card-empty">
             <Icon name="list" className="icon-2xl text-mut" />

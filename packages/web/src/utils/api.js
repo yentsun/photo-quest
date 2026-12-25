@@ -24,6 +24,7 @@ import {
   idbReplaceFolders,
   idbPruneMedia,
 } from '../services/idb.js';
+import { evictThumbnails } from '../services/thumbnail.js';
 import { getPageCache, invalidatePageCache } from './pageCache.js';
 import { setCachedLiked, upsertCachedLiked, removeCachedLiked } from './likedCache.js';
 
@@ -218,6 +219,7 @@ async function syncMediaCache(ids = [], replacements = []) {
   await Promise.all(updates.map(update => update.catch(err => {
     console.warn('[idb] cache sync failed:', err);
   })));
+  if (ids.length > 0) evictThumbnails(ids).catch(() => {});
 }
 
 /**
@@ -239,6 +241,7 @@ export async function purgeMedia(ids = []) {
   await Promise.all(updates.map(update => update.catch(err => {
     console.warn('[idb] purge failed:', err);
   })));
+  evictThumbnails(ids).catch(() => {});
 }
 
 /**
@@ -866,6 +869,7 @@ export async function deleteMedia(id) {
   syncTimelineCache([id]);
   if (folderPath) _folderMediaCache.delete(folderPath);
   idbDeleteMedia(id).catch(() => {});
+  evictThumbnails([id]).catch(() => {});
   return result;
 }
 
@@ -898,11 +902,6 @@ export function getStreamUrl(id) {
 
 export function getImageUrl(id) {
   return resolveApiUrl(`/image/${id}`);
-}
-
-export function getThumbUrl(id, time = null) {
-  if (time == null) return resolveApiUrl(`/thumb/${id}`);
-  return resolveApiUrl(`/thumb/${id}?time=${time}`);
 }
 
 export function getMediaUrl(media) {
@@ -1043,6 +1042,9 @@ export async function setVideoThumbnail(mediaId, time) {
   const item = parseMediaMeta(await response.json());
   _mediaCache.set(item.id, item);
   idbPutMedia(item).catch(() => {});
+  /* The frame time changed: drop any cached preview for this media id so the
+     next render captures the new frame. */
+  evictThumbnails([item.id]).catch(() => {});
   return item;
 }
 

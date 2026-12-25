@@ -37,7 +37,7 @@ On first launch (no server configured) the app shows a **Connect** screen that
 lists saved servers and reachable addresses from `/network`, offers **Scan QR
 code** (reads the QR in the desktop sidebar) and manual input. The chosen base
 is persisted (`photoquest.apiBase` in localStorage) and used by every API call,
-media/stream/thumb URL, and SSE connection. QR scanning needs the camera;
+media/stream URL, and SSE connection. QR scanning needs the camera;
 `sync` and `copy` add the `CAMERA` permission to the generated Android manifest
 and `NSCameraUsageDescription` to the iOS `Info.plist` automatically.
 

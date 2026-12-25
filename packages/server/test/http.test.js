@@ -99,7 +99,7 @@ test('sendFile()', async (t) => {
     const res = mockStreamRes();
 
     /* Must not throw an unhandled 'error' event -- that is what crashed the
-       server when a merge deleted a thumbnail mid-request. */
+       server when a merge deleted a media file mid-request. */
     sendFile(res, path.join(os.tmpdir(), 'pq-does-not-exist-12345.txt'));
     await new Promise((resolve) => res.on('finish', resolve));
 

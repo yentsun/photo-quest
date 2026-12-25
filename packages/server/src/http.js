@@ -16,7 +16,7 @@ export function json(res, statusCode, data) {
  * Stream a file to the response, guarding against read errors.
  *
  * A file can disappear between the caller's existence check and the actual
- * read (e.g. a duplicate merge deletes a thumbnail mid-request). A
+ * read (e.g. a duplicate merge deletes a media file mid-request). A
  * `ReadStream` with no 'error' listener emits an unhandled 'error' event and
  * takes the whole process down, so this always attaches one: if the response
  * has not started it reports 404 (or 500 for any other read failure),

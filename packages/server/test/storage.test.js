@@ -4,8 +4,8 @@
  * Covers:
  *  - Directory size/count aggregation (nested, missing)
  *  - Volume free-space reporting
- *  - The full storage report: database + WAL, thumbnails, transcoded outputs,
- *    originals, and the volumes involved
+ *  - The full storage report: database + WAL, transcoded outputs, originals,
+ *    and the volumes involved
  *  - Consistent database snapshots via VACUUM INTO (including from a WAL
  *    database)
  *  - Manifest rendering as CSV and JSON
@@ -69,7 +69,7 @@ test('storage', async (t) => {
   /* ---------------------------------------------------------------- */
 
   await t.test('dirStats sums nested files and reports their count', async () => {
-    const dir = path.join(root, 'thumbs');
+    const dir = path.join(root, 'transcoded');
     fs.mkdirSync(path.join(dir, 'nested'), { recursive: true });
     fs.writeFileSync(path.join(dir, 'a.jpg'), Buffer.alloc(100));
     fs.writeFileSync(path.join(dir, 'b.jpg'), Buffer.alloc(50));
@@ -128,11 +128,6 @@ test('storage', async (t) => {
     fs.writeFileSync(dbPath, Buffer.alloc(1000));
     fs.writeFileSync(`${dbPath}-wal`, Buffer.alloc(200));
 
-    const thumbsDir = path.join(root, 'thumbs');
-    fs.mkdirSync(thumbsDir, { recursive: true });
-    fs.writeFileSync(path.join(thumbsDir, '1.jpg'), Buffer.alloc(300));
-    fs.writeFileSync(path.join(thumbsDir, '2.jpg'), Buffer.alloc(300));
-
     const transcoded = path.join(root, 'clip_converted.mp4');
     fs.writeFileSync(transcoded, Buffer.alloc(400));
     const transcodedGone = path.join(root, 'missing_converted.mp4');
@@ -143,7 +138,7 @@ test('storage', async (t) => {
     insertMedia(db, path.join(root, 'c.mp4'), { type: 'video', folder: root, size: 30 });
     insertMedia(db, path.join(root, 'gone.jpg'), { type: 'image', folder: root, size: 999, hidden: 1 });
 
-    const stats = await collectStorageStats({ db, dbPath, thumbsDir });
+    const stats = await collectStorageStats({ db, dbPath });
 
     t.assert.strictEqual(stats.db.path, dbPath);
     t.assert.strictEqual(stats.db.dir, root);
@@ -151,9 +146,9 @@ test('storage', async (t) => {
     t.assert.strictEqual(stats.db.walBytes, 200);
     t.assert.strictEqual(stats.db.shmBytes, 0);
 
-    t.assert.strictEqual(stats.thumbs.path, thumbsDir);
-    t.assert.strictEqual(stats.thumbs.bytes, 600);
-    t.assert.strictEqual(stats.thumbs.count, 2);
+    /* Thumbnails are generated in the browser, so the server reports no
+       thumbnail category (or cache directory) at all. */
+    t.assert.strictEqual('thumbs' in stats, false);
 
     /* A transcoded output that has since vanished contributes no bytes and is
        left out of the count. */

@@ -1,12 +1,11 @@
 import { memo, useState, useRef, useEffect } from 'react';
 import { MEDIA_TYPE } from '@photo-quest/shared';
-import { getThumbUrl } from '../../utils/api.js';
 import { Icon, Loader, ProgressBar } from '../ui/index.js';
 import { useJobProgress } from '../../contexts/JobProgressContext.jsx';
+import Thumb from './Thumb.jsx';
 
 export default memo(function MediaCard({ media, onClick, showLikes = true }) {
   const isImage = media.type === MEDIA_TYPE.IMAGE;
-  const [thumbFailed, setThumbFailed] = useState(false);
   const [thumbReady, setThumbReady] = useState(false);
   const [visible, setVisible] = useState(false);
   const ref = useRef(null);
@@ -31,24 +30,13 @@ export default memo(function MediaCard({ media, onClick, showLikes = true }) {
     ? Math.min(99, Math.round((progressSecs / media.duration) * 100))
     : null;
 
-  const thumbSrc = visible ? getThumbUrl(media.id, media.thumbnail_time) : undefined;
-
   return (
     <div className="media-card" ref={ref} onClick={() => onClick?.(media)}>
       <div className="media-card-frame">
-        {thumbFailed ? (
-          <div className="media-card-placeholder">
-            <Icon name={isImage ? 'image' : 'video'} className="icon-xl text-mut" />
-          </div>
+        {visible ? (
+          <Thumb media={media} alt={media.title} onReady={setThumbReady} />
         ) : (
-          thumbSrc && (
-            <img
-              src={thumbSrc}
-              alt={media.title}
-              onLoad={() => setThumbReady(true)}
-              onError={() => setThumbFailed(true)}
-            />
-          )
+          <div className="media-card-placeholder" />
         )}
 
         {media.health === 'missing' ? (

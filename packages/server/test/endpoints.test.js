@@ -1170,6 +1170,12 @@ test('POST /duplicates/delete', async (t) => {
   });
 });
 
+test('server-side thumbnail generation (issue #71)', async (t) => {
+  await t.test('GET /thumb/:id is no longer registered', (t) => {
+    t.assert.strictEqual(findRoute('GET', '/thumb/:id'), undefined);
+  });
+});
+
 test('GET /storage', async (t) => {
   await setup();
 
@@ -1185,7 +1191,7 @@ test('GET /storage', async (t) => {
 
     t.assert.strictEqual(res._status, 200);
     t.assert.strictEqual(typeof res._body.db.path, 'string');
-    t.assert.strictEqual(typeof res._body.thumbs.bytes, 'number');
+    t.assert.strictEqual('thumbs' in res._body, false);
     t.assert.strictEqual(typeof res._body.transcodes.count, 'number');
 
     /* Hidden records do not count towards what the library occupies. */
