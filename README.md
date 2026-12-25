@@ -125,9 +125,9 @@ environment:  PHOTO_QUEST_URL=<photo-quest-url>   # optional
 ## Desktop app (Windows)
 
 The tray app is built with Tauri (`pnpm desktop:build`) and opens the UI in its
-own WebView2 window. It replaces the Electron tray package: uninstall an old
-Electron **Photo Quest** before installing the new one, and re-select the library
-in **Connections** if needed. See `packages/tauri/README.md`.
+own WebView2 window. Install the NSIS installer from the latest GitHub release;
+if you have an older desktop **Photo Quest** installed, uninstall it first, then
+re-select the library in **Connections** if needed. See `packages/tauri/README.md`.
 
 ## Updating
 

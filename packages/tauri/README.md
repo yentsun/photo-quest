@@ -1,7 +1,7 @@
 # Photo Quest — Tauri desktop app (Windows)
 
 Tray launcher, server supervisor, and a native WebView2 window running the Photo
-Quest web client. Replaces the Electron tray package.
+Quest web client.
 
 - Starts the bundled Node runtime on `boot.js` (workspace `server/boot.js` in
   dev), waits for the server port, then opens a WebView2 window at
@@ -9,8 +9,8 @@ Quest web client. Replaces the Electron tray package.
 - Closing the window hides it to the tray; the server keeps running.
 - Tray menu: **Open Photo Quest**, **Server Logs**, **Launch at Windows start**,
   **About**, **Check for Updates** (opens GitHub releases), **Quit**.
-- Uses the same `%APPDATA%\Photo Quest` settings (`settings.json`) and
-  `logs\photo-quest.log` as the Electron app, and the same
+- Stores settings in `%APPDATA%\Photo Quest\settings.json` and logs in
+  `%APPDATA%\Photo Quest\logs\photo-quest.log`, with the same
   `resources\photo-quest.db` default (or `settings.libraryPath`).
 - No Chromium bundle: the WebView2 runtime is used, which ships with Windows 10/11.
   The installer adds the Node runtime, server bundle, web dist, sharp and
