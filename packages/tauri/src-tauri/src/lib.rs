@@ -167,6 +167,12 @@ fn spawn_server(
         "tauri",
         &format!("starting server in {}", server_dir.display()),
     );
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
     let mut child = command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
     if let Some(stdout) = child.stdout.take() {
         pipe_output(stdout, log_file.to_path_buf(), "server");
