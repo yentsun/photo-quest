@@ -8,22 +8,81 @@
  */
 
 import test from 'node:test';
-import { canExtendDays, createDayLoadTracker, loadTransition, sameRange } from '../src/utils/timelineLoad.js';
+import {
+  canExtendDays,
+  createDayLoadTracker,
+  createRequestGate,
+  loadTransition,
+  sameRange,
+  settleDaysRequest,
+} from '../src/utils/timelineLoad.js';
 import { gridRevealKey } from '../src/utils/gridReveal.js';
 
 test('timeline load lifecycle', async (t) => {
-  await t.test('a signal-only refresh superseding a filter load still clears loading', (t) => {
+  await t.test('a signal-only refresh superseding a filter load still ends with loading false', (t) => {
     const applied = { from: null, to: null, typeParam: undefined, signal: 1 };
+    const gate = createRequestGate();
+
+    /* Filter change: the effect resets the page to the loader and starts request 1. */
     const filterRun = loadTransition(null, applied);
     t.assert.deepStrictEqual(filterRun, { filtersChanged: true, signalChanged: true });
+    const filterId = gate.next();
+    t.assert.strictEqual(filterRun.filtersChanged, true);
 
+    /* A signal-only refresh supersedes it while the filter request is in flight. */
     const refreshRun = loadTransition(applied, { ...applied, signal: 2 });
     t.assert.deepStrictEqual(refreshRun, { filtersChanged: false, signalChanged: true });
+    const refreshId = gate.next();
+    t.assert.strictEqual(gate.isCurrent(filterId), false);
+    t.assert.strictEqual(gate.isCurrent(refreshId), true);
 
-    /* The winning (refresh) request owns the loader, so its success clears it
-       even though it did not reset the filter state itself. */
-    t.assert.strictEqual(refreshRun.filtersChanged, false);
-    t.assert.strictEqual(refreshRun.signalChanged, true);
+    /* The superseded filter response is ignored entirely. */
+    t.assert.strictEqual(settleDaysRequest({
+      mounted: true,
+      isCurrent: gate.isCurrent(filterId),
+      filtersChanged: filterRun.filtersChanged,
+      daysLoaded: false,
+      rows: [],
+    }), null);
+
+    /* The winning refresh clears the loader even though it changed no filter. */
+    const settled = settleDaysRequest({
+      mounted: true,
+      isCurrent: gate.isCurrent(refreshId),
+      filtersChanged: refreshRun.filtersChanged,
+      daysLoaded: false,
+      rows: [{ day: '2026-10-18', count: 2 }],
+    });
+    t.assert.strictEqual(settled.loading, false);
+    t.assert.strictEqual(settled.error, null);
+    t.assert.strictEqual(settled.loaded, true);
+    t.assert.deepStrictEqual(settled.days, [{ key: '2026-10-18', count: 2 }]);
+  });
+
+  await t.test('a background refresh failure keeps loaded content and clears the loader', (t) => {
+    const gate = createRequestGate();
+    const id = gate.next();
+    const settled = settleDaysRequest({
+      mounted: true,
+      isCurrent: gate.isCurrent(id),
+      filtersChanged: false,
+      daysLoaded: true,
+      errorMessage: 'network down',
+    });
+    t.assert.deepStrictEqual(settled, { loading: false });
+  });
+
+  await t.test('a filter change surfaces its failure', (t) => {
+    const gate = createRequestGate();
+    const id = gate.next();
+    const settled = settleDaysRequest({
+      mounted: true,
+      isCurrent: gate.isCurrent(id),
+      filtersChanged: true,
+      daysLoaded: false,
+      errorMessage: 'network down',
+    });
+    t.assert.deepStrictEqual(settled, { loading: false, error: 'network down' });
   });
 
   await t.test('unchanged filters and signal skip the request', (t) => {
@@ -39,10 +98,12 @@ test('timeline load lifecycle', async (t) => {
     const first = tracker.start('2026-10-18');
     t.assert.strictEqual(tracker.has('2026-10-18'), true);
 
+    /* The component only creates a second owner after the filter reset clears
+       the map; the old response then finishes against the new token. */
+    tracker.clear();
     const second = tracker.start('2026-10-18');
     t.assert.notStrictEqual(second, first);
 
-    /* Superseded response releases its claim only; the newer token stays. */
     t.assert.strictEqual(tracker.finish('2026-10-18', first), false);
     t.assert.strictEqual(tracker.has('2026-10-18'), true);
 

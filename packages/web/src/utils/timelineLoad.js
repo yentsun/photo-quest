@@ -34,10 +34,9 @@ export function loadTransition(previous, current) {
  * token, so a superseded response can still release its own claim without
  * clearing the flag of the request that replaced it.
  *
- * @param {Map<string, Object>} [initial]
  */
-export function createDayLoadTracker(initial = new Map()) {
-  const tokens = initial;
+export function createDayLoadTracker() {
+  const tokens = new Map();
   return {
     has(key) { return tokens.has(key); },
     start(key) {
@@ -68,4 +67,50 @@ export function canExtendDays({ visibleDayCount, dayCount, lastSection }) {
   return visibleDayCount < dayCount
     && Boolean(lastSection)
     && ((lastSection.items?.length ?? 0) > 0 || Boolean(lastSection.collapsed));
+}
+
+/**
+ * Issue the next days request id. `isCurrent(id)` reports whether that id is
+ * still the latest one, so a superseded response can be ignored.
+ */
+export function createRequestGate() {
+  let latest = 0;
+  return {
+    next() {
+      latest += 1;
+      return latest;
+    },
+    current() { return latest; },
+    isCurrent(requestId) { return requestId === latest; },
+  };
+}
+
+/**
+ * Apply a settled days request to the timeline's visible state.
+ *
+ * `state` carries the flags captured when the request was issued (`filtersChanged`,
+ * `daysLoaded`, `mounted`) and the outcome (`rows` or `errorMessage`). Returns
+ * the fields the caller should commit and nothing when the request is stale,
+ * unmounted, or when a background refresh failure must not replace content.
+ *
+ * @param {{ mounted: boolean, isCurrent: boolean, filtersChanged: boolean, daysLoaded: boolean, rows?: Object[], errorMessage?: string }} state
+ * @returns {{ loading?: boolean, error?: string|null, days?: Object[], loaded?: boolean } | null}
+ */
+export function settleDaysRequest({ mounted, isCurrent, filtersChanged, daysLoaded, rows, errorMessage }) {
+  if (!mounted || !isCurrent) return null;
+
+  if (errorMessage !== undefined) {
+    /* An error replaces whatever is on screen, so only surface it when the
+       current filters have no loaded result yet or the user changed them. */
+    return filtersChanged || !daysLoaded
+      ? { loading: false, error: errorMessage }
+      : { loading: false };
+  }
+
+  return {
+    loaded: true,
+    days: (rows ?? []).map(row => ({ key: row.day, count: row.count })),
+    error: null,
+    loading: false,
+  };
 }

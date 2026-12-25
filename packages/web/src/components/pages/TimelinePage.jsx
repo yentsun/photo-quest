@@ -12,7 +12,14 @@ import { useRefresh } from '../../contexts/RefreshContext.jsx';
 import { fetchMedia, fetchMediaDays } from '../../utils/api.js';
 import { getPageCache, isPageCacheValid, setPageCache } from '../../utils/pageCache.js';
 import { formatDayLabel, UNKNOWN_DAY } from '../../utils/timeline.js';
-import { canExtendDays, createDayLoadTracker, loadTransition, sameRange } from '../../utils/timelineLoad.js';
+import {
+  canExtendDays,
+  createDayLoadTracker,
+  createRequestGate,
+  loadTransition,
+  sameRange,
+  settleDaysRequest,
+} from '../../utils/timelineLoad.js';
 import { MediaGrid } from '../media/index.js';
 import { EmptyState } from '../layout/index.js';
 import { DateRangePicker, Icon, Loader, Select } from '../ui/index.js';
@@ -49,7 +56,7 @@ export default function TimelinePage() {
   /* key -> token of the request currently loading that day. The token lets a
      superseded response avoid clearing a newer request's flag. */
   const loadingDaysRef = useRef(createDayLoadTracker());
-  const requestRef = useRef(0);
+  const requestGateRef = useRef(createRequestGate());
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -104,8 +111,8 @@ export default function TimelinePage() {
     if (!filtersChanged && !signalChanged) return undefined;
     lastFiltersRef.current = { from, to, typeParam, signal };
 
-    const requestId = requestRef.current + 1;
-    requestRef.current = requestId;
+    const requestId = requestGateRef.current.next();
+    const daysLoadedAtStart = daysLoadedRef.current;
 
     if (filtersChanged) {
       setLoading(true);
@@ -121,24 +128,26 @@ export default function TimelinePage() {
 
     /* A signal-only run refreshes the day totals in the background without
        throwing away loaded items or the scroll position. */
-    fetchMediaDays({ from, to, type: typeParam })
-      .then((rows) => {
-        if (!mountedRef.current || requestId !== requestRef.current) return;
-        daysLoadedRef.current = true;
-        setDays(rows.map(row => ({ key: row.day, count: row.count })));
-        /* The winning request clears the loader and any stale error: a
-           signal-only run can replace the run that reset the filters. */
-        setError(null);
-        setLoading(false);
-      })
-      .catch((err) => {
-        if (!mountedRef.current || requestId !== requestRef.current) return;
-        setLoading(false);
-        /* An error state replaces whatever is on screen, so only surface the
-           failure when the current filters have no loaded result yet -- e.g. a
-           refresh superseded the initial request -- or the user changed them. */
-        if (filtersChanged || !daysLoadedRef.current) setError(err.message);
+    const settle = (outcome) => {
+      const result = settleDaysRequest({
+        mounted: mountedRef.current,
+        isCurrent: requestGateRef.current.isCurrent(requestId),
+        filtersChanged,
+        daysLoaded: daysLoadedAtStart,
+        ...outcome,
       });
+      if (!result) return;
+      if (result.loaded) daysLoadedRef.current = true;
+      if (result.days) setDays(result.days);
+      /* The winning request clears the loader and any stale error: a
+         signal-only run can replace the run that reset the filters. */
+      if ('error' in result) setError(result.error);
+      if (result.loading !== undefined) setLoading(result.loading);
+    };
+
+    fetchMediaDays({ from, to, type: typeParam })
+      .then((rows) => settle({ rows }))
+      .catch((err) => settle({ errorMessage: err.message }));
 
     return undefined;
   }, [from, to, typeParam, signal]);
@@ -152,7 +161,7 @@ export default function TimelinePage() {
     const offset = dayOffsetsRef.current[key] ?? 0;
     if (offset >= day.count) return;
 
-    const requestId = requestRef.current;
+    const requestId = requestGateRef.current.current();
     const token = loadingDaysRef.current.start(key);
     setLoadingDays(new Set(loadingDaysRef.current.keys()));
 
@@ -166,7 +175,7 @@ export default function TimelinePage() {
         offset,
         skipCache: true,
       });
-      if (!mountedRef.current || requestId !== requestRef.current) return;
+      if (!mountedRef.current || !requestGateRef.current.isCurrent(requestId)) return;
 
       setDayItems((previous) => {
         const existing = previous[key] ?? [];
