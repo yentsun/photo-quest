@@ -27,7 +27,7 @@ export default memo(function TagCard({ tag, count, previewMediaId, previewThumbn
     <div className="folder-card" ref={ref} onClick={() => navigate(`/tags/${encodeURIComponent(tag)}`)}>
       <div className="folder-card-frame">
         {previewMedia ? (
-          <Thumb media={previewMedia} alt={tag} />
+          <Thumb media={previewMedia} alt={tag} fallbackIconClassName="icon-2xl text-mut" />
         ) : (
           <div className="folder-card-empty">
             <Icon name="list" className="icon-2xl text-mut" />

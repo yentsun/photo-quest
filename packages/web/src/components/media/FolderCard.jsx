@@ -50,7 +50,7 @@ export default memo(function FolderCard({ folder }) {
     <div className="folder-card" onClick={() => !editing && navigate(`/folder/${folder.id}`)}>
         <div className="folder-card-frame">
           {previewMedia ? (
-            <Thumb media={previewMedia} alt={displayName} />
+            <Thumb media={previewMedia} alt={displayName} fallbackIconClassName="icon-2xl text-mut" />
           ) : (
             <div className="folder-card-empty">
               <Icon name="folder" className="icon-2xl text-mut" />

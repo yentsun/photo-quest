@@ -37,7 +37,6 @@ export default memo(function MediaCard({ media, onClick, showLikes = true }) {
           <Thumb
             media={media}
             alt={media.title}
-            className="media-card-thumb"
             fallbackIconClassName="icon-xl text-mut"
             onReady={setThumbReady}
           />
