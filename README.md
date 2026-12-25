@@ -151,7 +151,8 @@ packages/
   server/   - HTTP API server (kojo + node:sqlite) + scan worker thread
   web/      - React PWA (Vite)
   mcp/      - Model Context Protocol server (stdio, proxies the HTTP API)
-  electron/ - Optional headless tray app (spawns the server)
+  tauri/    - Optional desktop app: tray + native WebView2 window (spawns the server)
+  capacitor/ - Native iOS/Android wrapper
 ```
 
 ## Supported formats

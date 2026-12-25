@@ -1,0 +1,15 @@
+{
+  "name": "@photo-quest/tauri",
+  "version": "0.26.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node -e \"require('node:fs').mkdirSync('resources',{recursive:true})\" && tauri dev",
+    "tauri": "tauri",
+    "build": "node build.mjs && tauri build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.1",
+    "esbuild": "^0.25.12"
+  }
+}

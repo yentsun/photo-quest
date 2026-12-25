@@ -17,7 +17,7 @@ import config from '@photo-quest/shared/config.js';
 import { readFileSync } from 'node:fs';
 
 /* Single source of truth for the displayed app version: the root package.json
- * (kept in lockstep with the electron package version used by the updater). */
+ * (kept in lockstep with the desktop package versions). */
 const pkg = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
 
 const API_TARGET = `http://127.0.0.1:${config.serverPort}`;

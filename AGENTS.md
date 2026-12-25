@@ -25,6 +25,8 @@ This file provides guidance to coding agents when working with code in this repo
 - `pnpm --filter @photo-quest/server test` — Run server tests
 - `pnpm --filter @photo-quest/mcp test` — Run MCP server tests
 - `pnpm mcp` — Start the MCP server (stdio)
+- `pnpm dev:desktop` — Tauri desktop app in dev (workspace server + Vite + WebView2 window)
+- `pnpm desktop:build` — Build web and the Tauri NSIS installer
 
 ## Architecture
 
@@ -48,6 +50,9 @@ Kojo structure:
 - `src/sse.js` — SSE client management and broadcast
 - `boot.js` — Entry point. Initialises kojo, db, loads ops/endpoints, starts HTTP server.
 
+### packages/tauri
+Windows desktop shell (Rust/Tauri + WebView2): tray icon, server supervisor, and a native app window loading the locally served web client. `build.mjs` bundles the server, web dist, Node runtime, sharp and ffmpeg/ffprobe into `resources/` for the installer; in dev it spawns the workspace server and Vite.
+
 ### packages/worker
 Independent Node.js process that polls the SQLite job queue. Uses Node.js built-in `node:sqlite` for database access. Pipeline: `ffprobe` (probe metadata) → `ffmpeg` (transcode to MP4 H.264/AAC). Communicates with server via shared SQLite database file (`packages/server/photo-quest.db`) with WAL mode for concurrent access.
 
@@ -66,11 +71,11 @@ Stdio MCP server that exposes the HTTP API as tools (media search, tags, folders
 
 ## Releasing
 
-- Bump the `version` field in all 7 `package.json` files (root, web, server, shared, mcp, electron, capacitor) to the new version.
+- Bump the `version` field in all 7 `package.json` files (root, web, server, shared, mcp, tauri, capacitor) and `packages/tauri/src-tauri/tauri.conf.json` + `Cargo.toml` to the new version.
 - Update the changelog in `docs/` with change notes.
 - Commit with the version number as the message (e.g. `0.6.0`), push to master.
 - Create an annotated tag `v<version>` (e.g. `git tag -a v0.6.0 -m "0.6.0"`), push the tag.
-- The GitHub Actions `build.yml` workflow triggers on `v*` tags: validates version consistency across all `package.json` files, builds the Electron installer, and publishes to GitHub Releases.
+- The GitHub Actions `build.yml` workflow triggers on `v*` tags: validates version consistency across all `package.json` files, builds the Tauri desktop installer, and publishes it to GitHub Releases.
 
 ## Glossary
 

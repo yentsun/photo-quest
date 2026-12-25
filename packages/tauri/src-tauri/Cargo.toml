@@ -1,0 +1,22 @@
+[package]
+name = "photo-quest-desktop"
+version = "0.26.0"
+description = "Photo Quest tray launcher and desktop browser window"
+authors = ["yentsun"]
+license = "MIT"
+repository = "https://github.com/yentsun/photo-quest"
+edition = "2021"
+
+[lib]
+name = "photo_quest_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.8.1", features = [] }
+
+[dependencies]
+tauri = { version = "2.13.1", features = ["tray-icon", "image-png"] }
+tauri-plugin-autostart = "2"
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+serde_json = "1.0"
