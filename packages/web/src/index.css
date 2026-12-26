@@ -427,6 +427,15 @@ body {
 }
 .modal-titlebar h2 { flex: 1; font-size: var(--fs-sm); font-weight: 500; color: var(--sol-text-em); }
 
+/* Focus ring inside dialogs — gamepad focus moves via programmatic .focus(),
+   which may not match :focus-visible, so show the outline on :focus too. */
+.modal button:focus,
+.modal .btn:focus {
+  outline: 2px solid var(--sol-accent);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--sol-accent) 25%, transparent);
+}
+
 .modal-body {
   padding: 14px;
   display: flex;
@@ -1257,6 +1266,22 @@ body {
 .refresh-toaster .ascii-meter-cell:not(.on) { background: rgba(255, 255, 255, 0.08); }
 .refresh-toaster .ascii-meter-pct { color: var(--sol-text-em); }
 .last-refresh { color: var(--sol-text-mut); }
+
+/* Gamepad visibility indicator — fixed top-right, subtle until a pad is seen */
+.gamepad-indicator {
+  position: fixed; top: 12px; right: 16px; z-index: 9998;
+  display: flex; align-items: center; gap: 8px;
+  padding: 4px 10px; border-radius: 999px;
+  background: rgba(0, 0, 0, 0.55); border: 1px solid var(--sol-border);
+  color: var(--sol-text-mut); font-size: var(--fs-xs);
+  font-family: var(--font-mono, monospace);
+  max-width: 60vw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  pointer-events: none;
+}
+.gamepad-indicator--on { color: var(--sol-text-em); border-color: var(--sol-green); }
+.gamepad-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--sol-red); flex: none; }
+.gamepad-dot--on { background: var(--sol-green); }
+.gamepad-text { overflow: hidden; text-overflow: ellipsis; }
 
 /* ─── Transcodes page ─── */
 .transcodes-actions { display: flex; gap: 8px; margin: 8px 0 12px; }

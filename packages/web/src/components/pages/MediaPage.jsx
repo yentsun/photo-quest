@@ -15,13 +15,37 @@ import { getPageCache } from '../../utils/pageCache.js';
 import { resolveApiUrl } from '../../config/apiBase.js';
 import { isVideoControlPress } from '../../utils/mediaMagnifier.js';
 import { readSavedSpeed, nextSpeed, saveSpeed } from '../../utils/playbackSpeed.js';
-import { applySort } from '../../utils/mediaSort.js';
 import useMediaMagnifier from '../../hooks/useMediaMagnifier.js';
+import useGamepadNavigation from '../../hooks/useGamepadNavigation.js';
+import { GAMEPAD_ACTION } from '../../utils/gamepad.js';
 
 const FETCH_LIMIT = 10000;
 
 /** Starting point when a photo has no effect yet. */
 const DEFAULT_EFFECT = { type: EFFECT_TYPE.RAYS, center: { x: 0.5, y: 0.5 }, radius: 0.15, count: effectCount(EFFECT_TYPE.RAYS).default };
+
+function byName(a, b) {
+  return a.title.localeCompare(b.title, undefined, { numeric: true, sensitivity: 'base' });
+}
+
+function applySort(items, sort = 'filename') {
+  let result;
+  if (sort === 'filename') {
+    result = items.slice().sort(byName);
+  } else {
+    result = items.slice().sort((a, b) => {
+      const aDate = a.date_taken || a.created_at || '';
+      const bDate = b.date_taken || b.created_at || '';
+      const dateCompare = bDate.localeCompare(aDate);
+      if (dateCompare !== 0) return dateCompare;
+      const pathA = a.path || '', pathB = b.path || '';
+      return pathB.localeCompare(pathA);
+    });
+  }
+  const coverIdx = result.findIndex(m => /cover/i.test(m.title));
+  if (coverIdx > 0) result.unshift(result.splice(coverIdx, 1)[0]);
+  return result;
+}
 
 function safeTags(tags) {
   if (Array.isArray(tags)) return tags;
@@ -131,10 +155,19 @@ export default function MediaPage() {
   const progressSecs = useJobProgress(item?.id);
 
   useEffect(() => {
+    /* Only follow the slideshow's current item while a slideshow is active.
+       When a session ends (`slideshow.stop()` / exit) this effect reruns with
+       `inSlideshow` false and `slideshow.current` null; without this guard it
+       would overwrite the item on screen with null and show "Media not found"
+       before the exit navigation lands. */
     if (!inSlideshow) return;
     const currentItem = withCachedEdits(slideshow.current);
-    setItem(currentItem);
-    setLoading(false);
+    /* Keep the current item when a slideshow has just stopped (current is
+       null) so the exit navigation lands without a blank not-found flash. */
+    if (currentItem) {
+      setItem(currentItem);
+      setLoading(false);
+    }
     if (currentItem?.folder_chain) {
       const chain = currentItem.folder_chain;
       setFolder(chain[chain.length - 1] || null);
@@ -856,6 +889,79 @@ export default function MediaPage() {
   const goBack = useCallback(() => {
     navigate(navHome);
   }, [navigate, navHome]);
+
+  /* Gamepad focus inside a confirmation dialog: move the focus ring between
+     the dialog's buttons, A activates the focused button, B/Start cancels. */
+  const modalButtons = useCallback(() => {
+    const dialog = document.querySelector('[role="dialog"]');
+    return dialog ? [...dialog.querySelectorAll('button')].filter(b => !b.disabled) : [];
+  }, []);
+  const handleModalGamepad = useCallback((action) => {
+    const buttons = modalButtons();
+    if (buttons.length === 0) return;
+    const current = buttons.indexOf(document.activeElement);
+    switch (action) {
+      case GAMEPAD_ACTION.PREV:
+      case GAMEPAD_ACTION.FOLDER_PREV: {
+        const next = current <= 0 ? buttons.length - 1 : current - 1;
+        buttons[next].focus();
+        break;
+      }
+      case GAMEPAD_ACTION.NEXT:
+      case GAMEPAD_ACTION.FOLDER_NEXT: {
+        const next = current === -1 || current === buttons.length - 1 ? 0 : current + 1;
+        buttons[next].focus();
+        break;
+      }
+      case GAMEPAD_ACTION.LIKE: {
+        /* A: activate the focused button (default to the dialog's first). */
+        (buttons[current] || buttons[0]).click();
+        break;
+      }
+      case GAMEPAD_ACTION.DELETE:
+      case GAMEPAD_ACTION.EXIT:
+        /* B/Start cancels the dialog without acting. */
+        setShowDelete(false);
+        setShowMerge(false);
+        setShowInfo(false);
+        setShowMore(false);
+        break;
+      default: break;
+    }
+  }, [modalButtons]);
+
+  /* Xbox controller navigation for the slideshow: D-pad / left stick move
+     (left/right through the sequence, up/down through folder siblings),
+     A likes, B opens the delete confirmation, X toggles video play, Start exits. */
+  const handleGamepadAction = useCallback((action) => {
+    if (editingEffect) {
+      if (action === GAMEPAD_ACTION.EXIT) cancelEffectEdit();
+      return;
+    }
+    if (showDelete || showMerge || showInfo || showMore) {
+      handleModalGamepad(action);
+      return;
+    }
+    switch (action) {
+      case GAMEPAD_ACTION.PREV: goPrev(); break;
+      case GAMEPAD_ACTION.NEXT: goNext(); break;
+      case GAMEPAD_ACTION.FOLDER_PREV: goFolderPrev(); break;
+      case GAMEPAD_ACTION.FOLDER_NEXT: goFolderNext(); break;
+      case GAMEPAD_ACTION.TOGGLE_PLAY: playerRef.current?.togglePlay(); break;
+      case GAMEPAD_ACTION.LIKE: handleLike(); break;
+      case GAMEPAD_ACTION.DELETE: setShowDelete(true); break;
+      case GAMEPAD_ACTION.EXIT:
+        if (inSlideshow) slideshow.stop();
+        else goBack();
+        break;
+      default: break;
+    }
+  }, [editingEffect, cancelEffectEdit, showDelete, showMerge, showInfo, showMore, handleModalGamepad, goPrev, goNext, goFolderPrev, goFolderNext, handleLike, inSlideshow, slideshow, goBack]);
+
+  /* Gamepad controls are active in a slideshow session and in the Liked viewer
+     (clicking a Liked item opens the normal viewer with the `liked` nav list).
+     Other viewer contexts are left alone for now. */
+  useGamepadNavigation({ enabled: inSlideshow || navSource === 'liked', onAction: handleGamepadAction });
 
   if (loading && !item) return <div className="page-loader"><Loader message={loadingMessage} /></div>;
 
