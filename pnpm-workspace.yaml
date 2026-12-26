@@ -10,7 +10,6 @@ allowBuilds:
   '@ffprobe-installer/win32-ia32': true
   '@ffprobe-installer/win32-x64': true
   better-sqlite3: true
-  electron: true
   esbuild: true
   ffmpeg-static: true
   sharp: true

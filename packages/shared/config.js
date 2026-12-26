@@ -10,7 +10,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const CONFIG_PATH = path.join(__dirname, '..', '..', 'config.json');
+const CONFIG_PATH = process.env.PHOTO_QUEST_CONFIG || path.join(__dirname, '..', '..', 'config.json');
 
 const DEFAULTS = {
   serverPort: 7837,

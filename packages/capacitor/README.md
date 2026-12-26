@@ -253,7 +253,7 @@ origin, so a private-origin PWA means putting a TLS terminator in front of the
 server — Tailscale HTTPS, WireGuard + DNS-01, and similar — and serving the
 whole app through it. This project does not run or front TLS for the
 plain-HTTP server, so that path is not supported. Desktop stays installable at
-`http://localhost` (see `packages/electron/README.md`); the wrapper is the
+`http://localhost` (see `packages/tauri/README.md`); the wrapper is the
 mobile install path.
 
 ## Known limitations

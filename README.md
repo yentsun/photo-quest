@@ -122,6 +122,13 @@ environment:  PHOTO_QUEST_URL=<photo-quest-url>   # optional
 | `update_media_tags` | Replace a media item's tags |
 | `like_media` | Add likes to a media item |
 
+## Desktop app (Windows)
+
+The tray app is built with Tauri (`pnpm desktop:build`) and opens the UI in its
+own WebView2 window. Install the NSIS installer from the latest GitHub release;
+if you have an older desktop **Photo Quest** installed, uninstall it first, then
+re-select the library in **Connections** if needed. See `packages/tauri/README.md`.
+
 ## Updating
 
 ```bash
@@ -153,7 +160,7 @@ packages/
   server/    - HTTP API server (kojo + node:sqlite) + scan worker thread
   web/       - React PWA (Vite)
   mcp/       - Model Context Protocol server (stdio, proxies the HTTP API)
-  electron/  - Optional headless tray app (spawns the server)
+  tauri/     - Optional desktop app: tray + native WebView2 window (spawns the server)
   capacitor/ - Mobile wrapper (Android/iOS install path)
 ```
 

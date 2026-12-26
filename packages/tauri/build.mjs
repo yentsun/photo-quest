@@ -1,13 +1,14 @@
 /**
- * Pre-build script: bundle server/worker with esbuild and copy native binaries.
+ * Pre-build script: prepare everything the Tauri desktop app bundles as
+ * resources.
  *
- * Run this before electron-builder so the packaged app contains self-contained
- * JS bundles (no pnpm workspace symlinks needed at runtime).
- *
- * Output:
- *   packages/server/dist/     — server bundle (multi-entry ESM + code splitting)
- *   packages/worker/dist/     — worker bundle (single-file ESM)
- *   packages/electron/vendor/ — native packages (sharp) and ffmpeg/ffprobe binaries
+ * Output (packages/tauri/resources/):
+ *   server/       — bundled server (multi-entry ESM + code splitting)
+ *   web/dist/     — built web client
+ *   bin/          — node.exe, ffmpeg.exe, ffprobe.exe
+ *   node_modules/ — native packages (sharp)
+ *   config.json   — optional workspace config (defaults used when absent)
+ *   revision.txt  — short git revision
  */
 
 import * as esbuild from 'esbuild'
@@ -18,20 +19,35 @@ import fs from 'node:fs'
 import { execSync } from 'node:child_process'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
-const serverDir = path.resolve(__dirname, '..', 'server')
-const vendorDir = path.join(__dirname, 'vendor')
+const repoRoot = path.resolve(__dirname, '..', '..')
+const serverDir = path.resolve(repoRoot, 'packages', 'server')
+const webDistDir = path.resolve(repoRoot, 'packages', 'web', 'dist')
+const resourcesDir = path.join(__dirname, 'resources')
+const serverOutDir = path.join(resourcesDir, 'server')
+const binDir = path.join(resourcesDir, 'bin')
+const nodeModulesDir = path.join(resourcesDir, 'node_modules')
 
 // --- embed git revision -----------------------------------------------
 
-const revision = execSync('git rev-parse --short HEAD').toString().trim()
-fs.writeFileSync(path.join(__dirname, 'revision.txt'), revision)
+const revision = execSync('git rev-parse --short HEAD', { cwd: repoRoot }).toString().trim()
 console.log(`[build] Revision: ${revision}`)
 
-// --- vendor directory -------------------------------------------------
+// --- resources directory ----------------------------------------------
 
-fs.rmSync(vendorDir, { recursive: true, force: true })
-fs.mkdirSync(path.join(vendorDir, 'bin'), { recursive: true })
-fs.mkdirSync(path.join(vendorDir, 'node_modules'), { recursive: true })
+fs.rmSync(resourcesDir, { recursive: true, force: true })
+fs.mkdirSync(binDir, { recursive: true })
+fs.mkdirSync(nodeModulesDir, { recursive: true })
+fs.writeFileSync(path.join(resourcesDir, 'revision.txt'), revision)
+
+if (fs.existsSync(path.join(repoRoot, 'config.json'))) {
+  fs.copyFileSync(path.join(repoRoot, 'config.json'), path.join(resourcesDir, 'config.json'))
+}
+
+if (!fs.existsSync(path.join(webDistDir, 'index.html'))) {
+  console.error('[build] packages/web/dist is missing — run `pnpm build` first.')
+  process.exit(1)
+}
+copyDir(webDistDir, path.join(resourcesDir, 'web', 'dist'))
 
 // createRequire follows pnpm junctions to resolve workspace package deps
 const requireFromServer = createRequire(path.join(serverDir, 'package.json'))
@@ -44,12 +60,15 @@ copyPackageWithDeps('sharp', sharpDir)
 // ffmpeg binary (ffmpeg-static exports the binary path directly)
 const ffmpegBin = requireFromServer('ffmpeg-static')
 const ffmpegExt = path.extname(ffmpegBin)
-fs.copyFileSync(ffmpegBin, path.join(vendorDir, 'bin', 'ffmpeg' + ffmpegExt))
+fs.copyFileSync(ffmpegBin, path.join(binDir, 'ffmpeg' + ffmpegExt))
 
 // ffprobe binary (@ffprobe-installer/ffprobe exports { path, version, url })
 const ffprobeInstaller = requireFromServer('@ffprobe-installer/ffprobe')
 const ffprobeExt = path.extname(ffprobeInstaller.path)
-fs.copyFileSync(ffprobeInstaller.path, path.join(vendorDir, 'bin', 'ffprobe' + ffprobeExt))
+fs.copyFileSync(ffprobeInstaller.path, path.join(binDir, 'ffprobe' + ffprobeExt))
+
+// The server runs on a bundled Node runtime instead of Electron's built-in one.
+fs.copyFileSync(process.execPath, path.join(binDir, 'node.exe'))
 
 console.log('[build] Vendor binaries and native packages copied.')
 
@@ -57,7 +76,7 @@ console.log('[build] Vendor binaries and native packages copied.')
 
 // Replace @ffprobe-installer/ffprobe with a shim that reads FFPROBE_BIN env var.
 // The real package uses require.resolve() to find a platform binary at build-time
-// which would embed the dev-machine path. The env var is set by main.js instead.
+// which would embed the dev-machine path. The env var is set by the desktop app.
 const ffprobePlugin = {
   name: 'ffprobe-virtual',
   setup(build) {
@@ -96,9 +115,8 @@ const serverEntries = [
 ]
 
 console.log(`[build] Bundling server (${serverEntries.length} entry points)...`)
-fs.rmSync(path.join(serverDir, 'dist'), { recursive: true, force: true })
-fs.mkdirSync(path.join(serverDir, 'dist'), { recursive: true })
-fs.copyFileSync(path.join(serverDir, 'package.json'), path.join(serverDir, 'dist', 'package.json'))
+fs.mkdirSync(serverOutDir, { recursive: true })
+fs.copyFileSync(path.join(serverDir, 'package.json'), path.join(serverOutDir, 'package.json'))
 
 await esbuild.build({
   entryPoints: serverEntries,
@@ -107,7 +125,7 @@ await esbuild.build({
   format: 'esm',
   platform: 'node',
   target: ['node22'],
-  outdir: path.join(serverDir, 'dist'),
+  outdir: serverOutDir,
   outbase: serverDir,
   external: ['node:*', 'sharp'],
   plugins: [ffprobePlugin],
@@ -139,7 +157,7 @@ function copyPackageWithDeps(name, pkgDir, seen = new Set()) {
   seen.add(key)
 
   const parts = name.split('/')
-  const destDir = path.join(vendorDir, 'node_modules', ...parts)
+  const destDir = path.join(nodeModulesDir, ...parts)
   copyDir(pkgDir, destDir)
 
   let pkg
