@@ -1,0 +1,307 @@
+namespace photo_quest_worker
+
+pub struct ProbeInfo {
+    pub duration: f64,
+    pub width: u64,
+    pub height: u64,
+    pub codec: str,
+    pub audio_codec: str,
+}
+
+pub struct VerifyResult {
+    pub ok: bool,
+    pub reason: str,
+    pub duration: f64,
+    pub codec: str,
+}
+
+pub fn ffprobe_bin() -> str needs { std.sys.Env } {
+    std.sys.Env.var("FFPROBE_BIN") ?? "ffprobe"
+}
+
+pub fn ffmpeg_bin() -> str needs { std.sys.Env } {
+    std.sys.Env.var("FFMPEG_BIN") ?? "ffmpeg"
+}
+
+/// ffprobe arguments used both for probing sources and verifying outputs.
+pub fn probe_args(path: str) -> Vec<str> {
+    let args: Vec<str> = ["-v", "quiet", "-print_format", "json", "-show_format", "-show_streams"]
+    args.push(path.clone())
+    args
+}
+
+pub fn probe_command(ffprobe_bin: str, path: str) -> std.sys.Command {
+    let cmd = std.sys.command(ffprobe_bin)
+    for arg in probe_args(path) {
+        std.sys.arg(mut cmd, arg)
+    }
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    cmd
+}
+
+/// Build the ffmpeg command: stream-copy compatible streams and re-encode only
+/// streams the browser cannot play directly.
+pub fn transcode_args(input_path: str, output_path: str, info: ProbeInfo) -> Vec<str> {
+    let args: Vec<str> = []
+    args.push("-i")
+    args.push(input_path.clone())
+    if info.codec == "h264" {
+        args.push("-c:v")
+        args.push("copy")
+    } else {
+        args.push("-c:v")
+        args.push("libx264")
+        args.push("-preset")
+        args.push("slow")
+        args.push("-crf")
+        args.push("18")
+    }
+    if info.audio_codec == "aac" {
+        args.push("-c:a")
+        args.push("copy")
+    } else {
+        args.push("-c:a")
+        args.push("aac")
+        args.push("-b:a")
+        args.push("192k")
+    }
+    args.push("-movflags")
+    args.push("+faststart")
+    args.push("-y")
+    args.push(output_path.clone())
+    args
+}
+
+pub fn transcode_command(ffmpeg_bin: str, input_path: str, output_path: str, info: ProbeInfo) -> std.sys.Command {
+    let cmd = std.sys.command(ffmpeg_bin)
+    for arg in transcode_args(input_path, output_path, info) {
+        std.sys.arg(mut cmd, arg)
+    }
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    cmd
+}
+
+/// Output container is compatible without re-encoding when video is H.264,
+/// audio is AAC (or absent is not known here, so it must report AAC) and the
+/// container is already MP4.
+pub fn needs_transcode(info: ProbeInfo, input_path: str) -> bool {
+    let is_mp4 = photo_quest_shared.path_extname(input_path) == ".mp4"
+    info.codec != "h264" || info.audio_codec != "aac" || !is_mp4
+}
+
+pub fn output_base_path(input_path: str) -> str {
+    let dir = photo_quest_shared.path_dirname(input_path)
+    let base = photo_quest_shared.basename_without_ext(input_path)
+    let suffix = if photo_quest_shared.path_extname(input_path) == ".mp4" { "_converted" } else { "" }
+    photo_quest_shared.path_join(dir, "${base}${suffix}.mp4")
+}
+
+pub fn output_candidate_path(input_path: str, counter: u64) -> str {
+    if counter == 0u64 { return output_base_path(input_path) }
+    let dir = photo_quest_shared.path_dirname(input_path)
+    let base = photo_quest_shared.basename_without_ext(input_path)
+    let suffix = if photo_quest_shared.path_extname(input_path) == ".mp4" { "_converted" } else { "" }
+    photo_quest_shared.path_join(dir, "${base}${suffix}_${counter}.mp4")
+}
+
+fn path_exists(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }
+}
+
+/// Pick the first free output filename beside the source so an existing file
+/// that may belong to another media record is never overwritten.
+pub fn choose_output_path(input_path: str) -> str needs { std.sys.Fs } {
+    let candidate = output_base_path(input_path)
+    let counter = 0u64
+    while path_exists(candidate) && counter < 10_000u64 {
+        counter += 1u64
+        candidate = output_candidate_path(input_path, counter)
+    }
+    candidate
+}
+
+/// Verify a transcoded file before it replaces the original: a readable video
+/// stream, a positive duration and no material truncation against the source.
+pub fn verify_probe(info: ProbeInfo, expected_duration: f64) -> VerifyResult {
+    if info.codec.len() == 0 || info.codec == "unknown" {
+        return VerifyResult { ok: false, reason: "no video stream", duration: info.duration, codec: info.codec.clone() }
+    }
+    if !(info.duration > 0.0) {
+        return VerifyResult { ok: false, reason: "no duration", duration: info.duration, codec: info.codec.clone() }
+    }
+    if expected_duration > 0.0 && info.duration < expected_duration * 0.9 {
+        let reason = "truncated (${info.duration}s of ${expected_duration}s)"
+        return VerifyResult { ok: false, reason, duration: info.duration, codec: info.codec.clone() }
+    }
+    VerifyResult { ok: true, reason: "", duration: info.duration, codec: info.codec.clone() }
+}
+
+/// Extract the last `time=HH:MM:SS.ss` position from ffmpeg stderr text.
+pub fn parse_progress_time(text: str) -> Option<f64> {
+    let b: [u8] = text
+    let i = 0u64
+    let last: Option<f64> = .None
+    while i + 5u64 <= b.len() {
+        if b[i] == 't' && b[i + 1] == 'i' && b[i + 2] == 'm' && b[i + 3] == 'e' && b[i + 4] == '=' {
+            let at = i + 5u64
+            while at < b.len() && b[at] == ' ' { at += 1u64 }
+            if parse_time_at(b, at) is .Some(secs) {
+                last = .Some(secs)
+            }
+            i = at
+        } else {
+            i += 1u64
+        }
+    }
+    last
+}
+
+priv fn parse_digits(b: [u8], mut at: u64, stop: u8) -> Option<(u64, u64)> {
+    let start = at
+    let value = 0u64
+    while at < b.len() && b[at] >= '0' && b[at] <= '9' {
+        value = value * 10u64 + (b[at] - '0').to_u64()
+        at += 1u64
+    }
+    if at == start || at >= b.len() || b[at] != stop { return .None }
+    .Some((value, at + 1u64))
+}
+
+priv fn parse_time_at(b: [u8], at: u64) -> Option<f64> {
+    let hours = 0u64
+    let minutes = 0u64
+    let pos = at
+    match parse_digits(b, mut pos, ':') {
+        .Some((v, next)) => { hours = v; pos = next },
+        .None => return .None,
+    }
+    match parse_digits(b, mut pos, ':') {
+        .Some((v, next)) => { minutes = v; pos = next },
+        .None => return .None,
+    }
+    let start = pos
+    let whole = 0u64
+    while pos < b.len() && b[pos] >= '0' && b[pos] <= '9' {
+        whole = whole * 10u64 + (b[pos] - '0').to_u64()
+        pos += 1u64
+    }
+    if pos == start { return .None }
+    let frac = 0.0
+    if pos + 1u64 < b.len() && b[pos] == '.' && b[pos + 1u64] >= '0' && b[pos + 1u64] <= '9' {
+        pos += 1u64
+        let scale = 0.1
+        while pos < b.len() && b[pos] >= '0' && b[pos] <= '9' {
+            frac += (b[pos] - '0').to_f64() * scale
+            scale *= 0.1
+            pos += 1u64
+        }
+    }
+    let secs = hours.to_f64() * 3600.0 + minutes.to_f64() * 60.0 + whole.to_f64() + frac
+    .Some(secs)
+}
+
+priv fn val_field(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    match v {
+        std.json.Value.Object { keys, values } => {
+            for i in 0..keys.len() {
+                if keys[i] == key { return .Some(values[i].clone()) }
+            }
+            .None
+        },
+        _ => .None,
+    }
+}
+
+priv fn val_str(v: std.json.Value) -> Option<str> {
+    match v {
+        std.json.Value.Str { value } => .Some(value.clone()),
+        _ => .None,
+    }
+}
+
+priv fn val_f64(v: std.json.Value) -> Option<f64> {
+    match v {
+        std.json.Value.Number { value } => {
+            let parsed = std.num.parse_f64(value.text) catch { std.Malformed { .. } => return .None }
+            .Some(parsed)
+        },
+        std.json.Value.Str { value } => {
+            let parsed = std.num.parse_f64(value) catch { std.Malformed { .. } => return .None }
+            .Some(parsed)
+        },
+        _ => .None,
+    }
+}
+
+priv fn val_u64(v: std.json.Value) -> Option<u64> {
+    match v {
+        std.json.Value.Number { value } => {
+            let parsed = std.num.parse_i64(value.text) catch {
+                std.Malformed { .. } => return .None,
+                std.Overflow { .. } => return .None,
+            }
+            if parsed < 0 { return .Some(0u64) }
+            .Some(parsed.to_u64())
+        },
+        _ => .None,
+    }
+}
+
+pub fn parse_probe_json(text: str) -> Option<ProbeInfo> {
+    let bytes = std.bytes.of_str(text)
+    let doc = std.json.decode_value_bytes(bytes.view_of(), 64) catch { std.json.Bad { .. } => return .None }
+    let duration = match val_field(doc, "format") {
+        .Some(fmt) => match val_field(fmt, "duration") {
+            .Some(v) => val_f64(v) ?? 0.0,
+            .None => 0.0,
+        },
+        .None => 0.0,
+    }
+    let streams = match val_field(doc, "streams") {
+        .Some(v) => match v {
+            std.json.Value.List { items } => {
+                let out = Vec.with_capacity<std.json.Value>(items.len())
+                for i in 0..items.len() { out.push(items[i].clone()) }
+                out
+            },
+            _ => Vec.new<std.json.Value>(),
+        },
+        .None => Vec.new<std.json.Value>(),
+    }
+    let width = 0u64
+    let height = 0u64
+    let codec = "unknown"
+    let audio_codec = "unknown"
+    let found_video = false
+    let found_audio = false
+    for stream in streams {
+        let kind = match val_field(stream, "codec_type") {
+            .Some(v) => val_str(v) ?? "",
+            .None => "",
+        }
+        if kind == "video" && !found_video {
+            found_video = true
+            match val_field(stream, "codec_name") {
+                .Some(v) => codec = val_str(v) ?? "unknown",
+                .None => (),
+            }
+            match val_field(stream, "width") {
+                .Some(v) => width = val_u64(v) ?? 0u64,
+                .None => (),
+            }
+            match val_field(stream, "height") {
+                .Some(v) => height = val_u64(v) ?? 0u64,
+                .None => (),
+            }
+        } else if kind == "audio" && !found_audio {
+            found_audio = true
+            match val_field(stream, "codec_name") {
+                .Some(v) => audio_codec = val_str(v) ?? "unknown",
+                .None => (),
+            }
+        }
+    }
+    .Some(ProbeInfo { duration, width, height, codec, audio_codec })
+}

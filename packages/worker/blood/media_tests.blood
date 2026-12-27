@@ -1,0 +1,108 @@
+namespace photo_quest_worker
+
+priv fn sample_probe() -> ProbeInfo {
+    ProbeInfo { duration: 2.5, width: 160u64, height: 120u64, codec: "h264", audio_codec: "aac" }
+}
+
+test "parses ffprobe json into probe info" {
+    let json = r#"{
+        "format": {"duration": "2.500000", "size": "26980"},
+        "streams": [
+            {"codec_type": "video", "codec_name": "h264", "width": 160, "height": 120},
+            {"codec_type": "audio", "codec_name": "aac"},
+            {"codec_type": "video", "codec_name": "mjpeg", "width": 32, "height": 32}
+        ]
+    }"#
+    match parse_probe_json(json) {
+        .Some(info) => {
+            assert info.duration == 2.5
+            assert info.width == 160u64
+            assert info.height == 120u64
+            assert info.codec == "h264"
+            assert info.audio_codec == "aac"
+        },
+        .None => assert false,
+    }
+}
+
+test "missing streams and audio fall back to unknown" {
+    let json = r#"{"format": {"duration": "1.0"}, "streams": [{"codec_type": "video", "codec_name": "vp9"}]}"#
+    match parse_probe_json(json) {
+        .Some(info) => {
+            assert info.codec == "vp9"
+            assert info.audio_codec == "unknown"
+            assert info.width == 0u64
+        },
+        .None => assert false,
+    }
+    assert parse_probe_json("not json") is .None
+}
+
+test "transcode decisions require h264 aac in an mp4" {
+    let info = sample_probe()
+    assert !needs_transcode(info, "C:\\media\\clip.mp4")
+    assert needs_transcode(info, "C:\\media\\clip.mov")
+    let other = ProbeInfo { codec: "vp9", ..info.clone() }
+    assert needs_transcode(other, "C:\\media\\clip.mp4")
+    let silent = ProbeInfo { audio_codec: "unknown", ..info }
+    assert needs_transcode(silent, "C:\\media\\clip.mp4")
+}
+
+test "output paths avoid clobbering originals and existing outputs" {
+    let dir = "/media"
+    let base = output_base_path("/media/clip.mp4")
+    assert base == photo_quest_shared.path_join(dir, "clip_converted.mp4")
+    let first = output_candidate_path("/media/clip.mp4", 1u64)
+    assert first == photo_quest_shared.path_join(dir, "clip_converted_1.mp4")
+    assert output_base_path("/media/clip.mov") == photo_quest_shared.path_join(dir, "clip.mp4")
+    assert output_candidate_path("/media/clip.mov", 2u64) == photo_quest_shared.path_join(dir, "clip_2.mp4")
+}
+
+test "choose output path skips existing converted files" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("clip.mp4", "existing")?
+        std.sys.write_text("clip_converted.mp4", "existing")?
+        let picked = choose_output_path("clip.mov")
+        assert picked == photo_quest_shared.path_join(".", "clip_1.mp4")
+        let picked_mp4 = choose_output_path("clip.mp4")
+        assert picked_mp4 == photo_quest_shared.path_join(".", "clip_converted_1.mp4")
+    }
+}
+
+test "verification rejects unknown codecs, missing durations and truncation" {
+    let good = sample_probe()
+    let ok = verify_probe(good, 2.5)
+    assert ok.ok
+    let unknown = ProbeInfo { codec: "unknown", ..good.clone() }
+    let bad_codec = verify_probe(unknown, 2.5)
+    assert !bad_codec.ok
+    assert bad_codec.reason == "no video stream"
+    let no_duration = ProbeInfo { duration: 0.0, ..good.clone() }
+    let bad_duration = verify_probe(no_duration, 2.5)
+    assert !bad_duration.ok
+    assert bad_duration.reason == "no duration"
+    let short = ProbeInfo { duration: 1.0, ..good }
+    let truncated = verify_probe(short, 2.5)
+    assert !truncated.ok
+    assert truncated.reason.contains("truncated")
+}
+
+test "progress parser reads the last ffmpeg timestamp" {
+    let text = "frame= 10 fps=0 q=28 size=1kB time=00:00:00.50 bitrate=1\nframe= 20 time=00:01:02.25 bitrate=2\n"
+    assert parse_progress_time(text) == .Some(62.25)
+    assert parse_progress_time("time=N/A bitrate=N/A") is .None
+    assert parse_progress_time("no progress") is .None
+}
+
+test "command arguments use copy when streams are compatible" {
+    let info = ProbeInfo { duration: 2.5, width: 160u64, height: 120u64, codec: "h264", audio_codec: "aac" }
+    let probe = probe_args("/media/clip.mp4")
+    assert probe.len() == 7u64
+    assert probe[0] == "-v"
+    assert probe[6] == "/media/clip.mp4"
+    let copy_args = transcode_args("/media/clip.mkv", "/media/clip.mp4", info)
+    assert std.text.join(copy_args, " ") == "-i /media/clip.mkv -c:v copy -c:a copy -movflags +faststart -y /media/clip.mp4"
+    let recode = ProbeInfo { codec: "vp9", audio_codec: "opus", ..info }
+    let recode_args = transcode_args("/media/clip.webm", "/media/clip.mp4", recode)
+    assert std.text.join(recode_args, " ") == "-i /media/clip.webm -c:v libx264 -preset slow -crf 18 -c:a aac -b:a 192k -movflags +faststart -y /media/clip.mp4"
+}

@@ -324,12 +324,16 @@ pub fn retry_job(db: u64, id: i64) -> ApiResult needs { Sqlite } {
     api_ok("{\"retried\":true}")
 }
 
-pub fn transcode_now(db: u64, id: i64) needs { Sqlite } {
-    let rows = query_rows(db, "SELECT media_type FROM (SELECT type AS media_type FROM media WHERE id = ?)", [SqlParam.Int(id)]) catch { DbError { .. } => return }
-    if rows.len() == 0 { return }
-    if rows[0].text(0) != "video" { return }
-    queue_transcode_job(db, id)
-    let _ = exec_params(db, "UPDATE media SET status = 'pending', updated_at = datetime('now') WHERE id = ? AND status = 'error'", [SqlParam.Int(id)]) catch { DbError { .. } => 0 }
+pub fn transcode_now(db: u64, id: i64) -> Option<i64> needs { Sqlite } {
+    let rows = query_rows(db, "SELECT type, status FROM media WHERE id = ?", [SqlParam.Int(id)]) catch { DbError { .. } => return .None }
+    if rows.len() == 0 { return .None }
+    if rows[0].text(0) != "video" { return .None }
+    if rows[0].text(1) == "ready" { return .None }
+    let job = queue_transcode_job(db, id)
+    if job is .Some(_) {
+        let _ = exec_params(db, "UPDATE media SET status = 'pending', updated_at = datetime('now') WHERE id = ? AND status = 'error'", [SqlParam.Int(id)]) catch { DbError { .. } => 0 }
+    }
+    job
 }
 
 pub fn media_add(db: u64, body: Option<std.json.Value>) -> ApiResult needs { Sqlite } {

@@ -1,0 +1,8 @@
+Package {
+    name: "photo_quest_worker"
+    version: "0.1.0"
+    caps: [.Env, .Fs, .Process]
+    deps: [
+        Dep { name: "photo_quest_shared", source: .Path { path: "../../shared/blood" }, caps: [.Env, .Fs] }
+    ]
+}

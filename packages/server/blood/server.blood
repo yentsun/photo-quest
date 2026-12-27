@@ -462,15 +462,33 @@ layer Server(db: u64, db_path: str, port: u16): http.Exchange needs { Sqlite, ht
             },
             R_TAGS => json_outcome(list_tags_json(db)),
             R_JOBS => json_outcome(jobs_json(db)),
-            R_JOBS_PAUSE => json_outcome(pause_jobs(db)),
-            R_JOBS_RESUME => json_outcome(resume_jobs(db)),
+            R_JOBS_PAUSE => {
+                let res = pause_jobs(db)
+                if res.status == 200u16 { publish_transcode_paused() }
+                json_outcome(res)
+            },
+            R_JOBS_RESUME => {
+                let res = resume_jobs(db)
+                if res.status == 200u16 { publish_transcode_resumed() }
+                json_outcome(res)
+            },
             R_JOB_CANCEL => {
                 let id = param_i64(req, 0) ?? return json_outcome(api_err(404u16, "Job not found"))
-                json_outcome(cancel_job(db, id))
+                let media_id = job_media_id(db, id)
+                let res = cancel_job(db, id)
+                if res.status == 200u16 {
+                    match media_id { .Some(mid) => publish_transcode_cancelled(mid, id), .None => () }
+                }
+                json_outcome(res)
             },
             R_JOB_RETRY => {
                 let id = param_i64(req, 0) ?? return json_outcome(api_err(404u16, "Job not found"))
-                json_outcome(retry_job(db, id))
+                let media_id = job_media_id(db, id)
+                let res = retry_job(db, id)
+                if res.status == 200u16 {
+                    match media_id { .Some(mid) => publish_transcode_queued(mid, id), .None => () }
+                }
+                json_outcome(res)
             },
             R_JOB_EVENTS => {
                 let _ = http.SseHub.subscribe(meta.conn_id, "jobs")
@@ -562,7 +580,10 @@ layer Server(db: u64, db_path: str, port: u16): http.Exchange needs { Sqlite, ht
             },
             R_MEDIA_TRANSCODE => {
                 let id = param_i64(req, 0) ?? return json_outcome(api_err(400u16, "Media not found"))
-                transcode_now(db, id)
+                match transcode_now(db, id) {
+                    .Some(job_id) => publish_transcode_queued(id, job_id),
+                    .None => (),
+                }
                 http.Outcome.Reply(http.Response.empty(204u16))
             },
             R_MEDIA_TITLE => {
@@ -720,15 +741,16 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Cloc
             },
         }
         defer close_db(db)
+        reset_running_jobs(db)
         provide {
             std.sys.Host,
             Server(db, db_path.clone(), port),
             http.SseHub.Memory(http.SseHubConfig {}),
-            http.Ticker.None,
+            JobTicker(db),
             http.WorkerLane.None,
             http.PipeLane.None,
         } {
-            let options = http.ServeOptions { addr: http.ANY_ADDR }
+            let options = http.ServeOptions { addr: http.ANY_ADDR, tick_ms: Option.Some(100u64) }
             http.serve_exchange(port, options)?
         }
     }

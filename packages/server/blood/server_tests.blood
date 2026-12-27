@@ -50,3 +50,27 @@ test "json helpers escape and build errors" {
 test "upload names are sanitized" {
     assert sanitize_file_name("..\\x/y<z>.mp4") == "y_z_.mp4"
 }
+
+test "transcode queue resumes paused jobs and skips ready videos" {
+    provide { Sqlite } {
+        let db = init_db(":memory:")?
+        defer close_db(db)
+        let pm: Vec<SqlParam> = [SqlParam.Text("/video.mkv"), SqlParam.Text("Video")]
+        let _ = exec_params(db, "INSERT INTO media (path, title, type, status) VALUES (?, ?, 'video', 'ready')", pm.view_of())?
+        let media_id = last_id(db)
+        assert transcode_now(db, media_id) is .None
+        let pj: Vec<SqlParam> = [SqlParam.Int(media_id)]
+        let _ = exec_params(db, "INSERT INTO jobs (media_id, type, status) VALUES (?, 'transcode', 'paused')", pj.view_of())?
+        let job_id = last_id(db)
+        assert queue_transcode_job(db, media_id) == .Some(job_id)
+        let rows = query_rows(db, "SELECT status FROM jobs WHERE id = ?", [SqlParam.Int(job_id)])?
+        assert rows[0].text(0) == "pending"
+        let _ = exec_params(db, "UPDATE media SET status = 'probed' WHERE id = ?", pj.view_of())?
+        assert transcode_now(db, media_id) == .Some(job_id)
+        let _ = exec_params(db, "UPDATE jobs SET status = 'completed' WHERE id = ?", [SqlParam.Int(job_id)])?
+        match transcode_now(db, media_id) {
+            .Some(next_id) => assert next_id != job_id,
+            .None => assert false,
+        }
+    }
+}

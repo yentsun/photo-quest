@@ -5,6 +5,7 @@ Package {
     deps: [
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "photo_quest_shared", source: .Path { path: "../../shared/blood" }, caps: [.Env, .Fs] }
+        Dep { name: "photo_quest_worker", source: .Path { path: "../../worker/blood" }, caps: [.Env, .Fs, .Process] }
     ]
     ffi: Ffi {
         symbols: ["sqlite3_*"]

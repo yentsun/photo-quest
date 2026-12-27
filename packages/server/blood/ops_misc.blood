@@ -199,7 +199,7 @@ pub fn list_failed_json(db: u64, q: Vec<(str, str)>) -> ApiResult needs { Sqlite
     api_ok(b.to_str() ?? "{}")
 }
 
-pub fn repair_failed(db: u64, ids_opt: Option<Vec<i64>>, all: bool, force: bool) -> ApiResult needs { Sqlite, std.sys.Fs } {
+pub fn repair_failed(db: u64, ids_opt: Option<Vec<i64>>, all: bool, force: bool) -> ApiResult needs { Sqlite, std.sys.Fs, http.SseHub } {
     let targets: Vec<Media> = []
     if all {
         let rows = all_visible_media(db) catch { DbError { msg } => return api_err(500u16, msg) }
@@ -248,7 +248,7 @@ pub fn repair_failed(db: u64, ids_opt: Option<Vec<i64>>, all: bool, force: bool)
                 }
                 let p: Vec<SqlParam> = [SqlParam.Int(row.id)]
                 let _ = exec_params(db, "UPDATE media SET status = 'pending', transcoded_path = NULL, updated_at = datetime('now') WHERE id = ?", p.view_of()) catch { DbError { .. } => 0 }
-                queue_transcode_job(db, row.id)
+                if queue_transcode_job(db, row.id) is .Some(job_id) { publish_transcode_queued(row.id, job_id) }
                 requeued += 1
                 jq_str(mut results, "requeued")
                 results.push_byte(',')
@@ -276,7 +276,7 @@ pub fn repair_failed(db: u64, ids_opt: Option<Vec<i64>>, all: bool, force: bool)
                     jq_str(mut results, "original")
                 } else {
                     let _ = exec_params(db, "UPDATE media SET status = 'pending', updated_at = datetime('now') WHERE id = ?", p.view_of()) catch { DbError { .. } => 0 }
-                    queue_transcode_job(db, row.id)
+                    if queue_transcode_job(db, row.id) is .Some(job_id) { publish_transcode_queued(row.id, job_id) }
                     requeued += 1
                     jq_str(mut results, "requeued")
                 }
@@ -309,11 +309,20 @@ pub fn referenced_by_transcoded(db: u64, id: i64, tp: str) -> bool needs { Sqlit
     rows.len() > 0
 }
 
-pub fn queue_transcode_job(db: u64, media_id: i64) needs { Sqlite } {
-    let active = query_rows(db, "SELECT id FROM jobs WHERE media_id = ? AND type = 'transcode' AND status IN ('pending', 'running', 'paused') LIMIT 1", [SqlParam.Int(media_id)]) catch { DbError { .. } => return }
-    if active.len() > 0 { return }
+pub fn queue_transcode_job(db: u64, media_id: i64) -> Option<i64> needs { Sqlite } {
     let p: Vec<SqlParam> = [SqlParam.Int(media_id)]
-    let _ = exec_params(db, "INSERT INTO jobs (media_id, type, status) VALUES (?, 'transcode', 'pending')", p.view_of()) catch { DbError { .. } => 0 }
+    let active = query_rows(db, "SELECT id, status FROM jobs WHERE media_id = ? AND type = 'transcode' AND status IN ('pending', 'running', 'paused') ORDER BY id DESC LIMIT 1", p.view_of()) catch { DbError { .. } => return .None }
+    if active.len() > 0 {
+        let id = active[0].int(0)
+        if active[0].text(1) == "paused" {
+            let pu: Vec<SqlParam> = [SqlParam.Int(id)]
+            let _ = exec_params(db, "UPDATE jobs SET status = 'pending', updated_at = datetime('now') WHERE id = ?", pu.view_of()) catch { DbError { .. } => 0 }
+        }
+        return .Some(id)
+    }
+    let changed = exec_params(db, "INSERT INTO jobs (media_id, type, status) VALUES (?, 'transcode', 'pending')", p.view_of()) catch { DbError { .. } => return .None }
+    if changed == 0 { return .None }
+    .Some(last_id(db))
 }
 
 pub fn library_json(db: u64, db_path: str) -> ApiResult needs { Sqlite } {
