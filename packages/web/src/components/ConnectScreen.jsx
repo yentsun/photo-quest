@@ -160,7 +160,7 @@ export default function ConnectScreen({ onConnected }) {
     <div className="connect-screen">
       <div className="connect-card">
         <div className="connect-logo">
-          <img src="/favicon.png" alt="" />
+          <span className="accent-glyph" aria-hidden="true">◈</span>
         </div>
         <h1 className="connect-title">Connect to your library</h1>
         <p className="connect-sub text-mut">

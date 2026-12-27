@@ -38,8 +38,8 @@ export default defineConfig({
         name: 'Photo Quest Media Library',
         start_url: '/',
         display: 'standalone',
-        theme_color: '#000000',
-        background_color: '#111827',
+        theme_color: '#151517',
+        background_color: '#151517',
         icons: [
           {
             src: 'favicon.ico',

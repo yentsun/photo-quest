@@ -172,7 +172,7 @@ export default function Header({ collapsed, onToggle }) {
       <aside className={`sidebar${collapsed ? ' sidebar--collapsed' : ''}`}>
         <div className="sidebar-logo">
           <Link to={clientRoutes.dashboard} title={collapsed ? 'Photo Quest' : undefined}>
-            <img src="/favicon.png" alt="" />
+            <span className="accent-glyph" aria-hidden="true">◈</span>
             <span className="sidebar-title-group">
               <span className="nav-label">Photo Quest</span>
               <span className="nav-label version-label">v{import.meta.env.VITE_APP_VERSION}</span>

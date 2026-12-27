@@ -10,32 +10,35 @@ table { border-collapse: collapse; }
 svg { display: block; }
 
 /* ─── Variables ─── */
+/* Theme locked: Blood-lang era — dark gray with a red accent glyph. */
 :root {
-  --base03: #002b36;
-  --base02: #073642;
-  --base01: #586e75;
-  --base0:  #839496;
-  --base1:  #93a1a1;
+  color-scheme: dark;
 
-  --sol-yellow:  #b58900;
-  --sol-orange:  #cb4b16;
-  --sol-red:     #dc322f;
-  --sol-magenta: #d33682;
-  --sol-violet:  #6c71c4;
-  --sol-blue:    #268bd2;
-  --sol-cyan:    #2aa198;
-  --sol-green:   #859900;
+  --base03: #151517;
+  --base02: #1f1f22;
+  --base01: #3a3a40;
+  --base0:  #a3a3aa;
+  --base1:  #d0d0d5;
 
-  --sol-bg:          #002b36;
-  --sol-surface:     #073642;
-  --sol-dim:         #00343f;
-  --sol-border:      #0c4753;
-  --sol-border-soft: #093b46;
-  --sol-text:        #839496;
-  --sol-text-em:     #93a1a1;
-  --sol-text-mut:    #586e75;
-  --sol-accent:      #268bd2;
-  --sol-accent-bg:   #0a4250;
+  --sol-yellow:  #d4a72c;
+  --sol-orange:  #d97742;
+  --sol-red:     #ff453a;
+  --sol-magenta: #d65a9c;
+  --sol-violet:  #8b8bd9;
+  --sol-blue:    #5b9dd9;
+  --sol-cyan:    #4bb3a7;
+  --sol-green:   #4caf6a;
+
+  --sol-bg:          #151517;
+  --sol-surface:     #1f1f22;
+  --sol-dim:         #19191c;
+  --sol-border:      #303036;
+  --sol-border-soft: #26262b;
+  --sol-text:        #b4b4bb;
+  --sol-text-em:     #f2f2f4;
+  --sol-text-mut:    #7c7c86;
+  --sol-accent:      #ff3b30;
+  --sol-accent-bg:   #3a1715;
 
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace;
   --fs-xs:  11px;
@@ -158,6 +161,13 @@ body {
 }
 .sidebar-logo a:hover { color: var(--sol-accent); }
 .sidebar-logo img { width: 28px; height: 28px; flex-shrink: 0; }
+.sidebar-logo .accent-glyph {
+  color: var(--sol-accent);
+  font-size: 22px;
+  line-height: 1;
+  flex-shrink: 0;
+}
+.sidebar-logo a:hover .accent-glyph { filter: brightness(1.2); }
 
 .sidebar-title-group {
   display: flex;
@@ -358,7 +368,7 @@ body {
   letter-spacing: 0.02em;
 }
 .badge-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex-shrink: 0; }
-.badge-primary  { color: var(--sol-blue);   border-color: #1d5e82; background: #0a3a52; }
+.badge-primary  { color: var(--sol-accent); border-color: #6a2a26; background: #3a1d1a; }
 .badge-success  { color: var(--sol-green);  border-color: #2c5a30; background: #16331f; }
 .badge-warning  { color: var(--sol-yellow); border-color: #5a4f1c; background: #34300f; }
 .badge-error    { color: var(--sol-red);    border-color: #6a2a26; background: #3a1d1a; }
@@ -1040,7 +1050,7 @@ body {
 
 /* Editor: draggable circle plus a resize handle on the +x axis. */
 .doodle-accent-move {
-  fill: rgba(38, 139, 210, 0.18);
+  fill: rgba(255, 59, 48, 0.2);
   pointer-events: all;
   cursor: move;
 }
@@ -1494,6 +1504,7 @@ body {
   border-radius: 12px;
 }
 .connect-logo img { width: 56px; height: 56px; border-radius: 12px; }
+.connect-logo .accent-glyph { color: var(--sol-accent); font-size: 56px; line-height: 1; }
 .connect-title { font-size: var(--fs-xl); font-weight: 600; text-align: center; }
 .connect-sub { font-size: var(--fs-sm); text-align: center; max-width: 360px; }
 .connect-list {
