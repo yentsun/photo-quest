@@ -7,12 +7,11 @@
     "photo-quest-mcp": "index.js"
   },
   "scripts": {
-    "start": "node index.js",
-    "test": "node --test test/*.test.js"
+    "build": "node blood/build.mjs",
+    "start": "node blood/run.mjs",
+    "test": "node blood/test.mjs"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.32.2",
-    "@photo-quest/shared": "workspace:*",
-    "zod": "^4.6.7"
+    "@photo-quest/shared": "workspace:*"
   }
 }

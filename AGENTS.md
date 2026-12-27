@@ -58,7 +58,7 @@ Windows desktop shell (Rust/Tauri + WebView2): tray icon, server supervisor, and
 Independent Node.js process that polls the SQLite job queue. Uses Node.js built-in `node:sqlite` for database access. Pipeline: `ffprobe` (probe metadata) → `ffmpeg` (transcode to MP4 H.264/AAC). Communicates with server via shared SQLite database file (`packages/server/photo-quest.db`) with WAL mode for concurrent access.
 
 ### packages/mcp
-Stdio MCP server that exposes the HTTP API as tools (media search, tags, folders, jobs, duplicate listing and merge, failed media, storage, scan, tag and like actions). Talks to a running server via `PHOTO_QUEST_URL` (default: the configured `serverPort` from `config.json`, 7837 unless changed); never opens the database directly.
+Stdio MCP server written in Blood (`blood/`, `pkg/mcp` + `pkg/mcp.stdio`), built into `blood/bin/photo-quest-mcp` by `index.js`/`blood/run.mjs`. Exposes the HTTP API as tools (media search, tags, folders, jobs, duplicate listing and merge, failed media, storage, scan, tag and like actions). Talks to a running server via `PHOTO_QUEST_URL` (default: the configured `serverPort` from `config.json`, 7837 unless changed); never opens the database directly. Tests run with `pnpm --filter @photo-quest/mcp test` (`blood test photo_quest_mcp`).
 
 ### API Endpoints
 - `GET /media` — List all media

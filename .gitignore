@@ -33,6 +33,8 @@ packages/server/blood/bin/
 packages/server/blood/.blood/
 packages/shared/blood/bin/
 packages/shared/blood/.blood/
+packages/mcp/blood/bin/
+packages/mcp/blood/.blood/
 
 # Built executables
 *.exe

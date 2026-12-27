@@ -1,0 +1,272 @@
+namespace photo_quest_mcp
+
+/// Tool result for a JSON payload.
+pub fn json_result(raw: str) -> mcp.Tool.Result {
+    mcp.Tool.Result.text(raw.clone())
+}
+
+pub fn prop_str(doc: str) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_str("{\"type\":\"string\",\"description\":")
+    std.json.push_str(mut b, doc)
+    b.push_byte('}')
+    b.to_str() ?? "{\"type\":\"string\"}"
+}
+
+pub fn prop_str_min(doc: str, min_len: u64) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_str("{\"type\":\"string\",\"minLength\":")
+    b.push_u64(min_len)
+    b.push_str(",\"description\":")
+    std.json.push_str(mut b, doc)
+    b.push_byte('}')
+    b.to_str() ?? "{\"type\":\"string\"}"
+}
+
+pub fn prop_str_pattern(doc: str, pattern: str) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_str("{\"type\":\"string\",\"pattern\":")
+    std.json.push_str(mut b, pattern)
+    b.push_str(",\"description\":")
+    std.json.push_str(mut b, doc)
+    b.push_byte('}')
+    b.to_str() ?? "{\"type\":\"string\"}"
+}
+
+pub fn prop_str_enum(doc: str, values: Vec<str>) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_str("{\"type\":\"string\",\"enum\":[")
+    for i in 0..values.len() {
+        if i > 0 { b.push_byte(',') }
+        std.json.push_str(mut b, values[i])
+    }
+    b.push_str("],\"description\":")
+    std.json.push_str(mut b, doc)
+    b.push_byte('}')
+    b.to_str() ?? "{\"type\":\"string\"}"
+}
+
+pub fn prop_bool(doc: str) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_str("{\"type\":\"boolean\",\"description\":")
+    std.json.push_str(mut b, doc)
+    b.push_byte('}')
+    b.to_str() ?? "{\"type\":\"boolean\"}"
+}
+
+pub fn prop_int(doc: str, minimum: Option<i64>, maximum: Option<i64>, default_value: Option<i64>) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_str("{\"type\":\"integer\"")
+    match minimum {
+        .Some(n) => {
+            b.push_str(",\"minimum\":")
+            b.push_i64(n)
+        },
+        .None => (),
+    }
+    match maximum {
+        .Some(n) => {
+            b.push_str(",\"maximum\":")
+            b.push_i64(n)
+        },
+        .None => (),
+    }
+    match default_value {
+        .Some(n) => {
+            b.push_str(",\"default\":")
+            b.push_i64(n)
+        },
+        .None => (),
+    }
+    b.push_str(",\"description\":")
+    std.json.push_str(mut b, doc)
+    b.push_byte('}')
+    b.to_str() ?? "{\"type\":\"integer\"}"
+}
+
+pub fn prop_id_array(doc: str, min_items: u64) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_str("{\"type\":\"array\",\"minItems\":")
+    b.push_u64(min_items)
+    b.push_str(",\"items\":{\"type\":\"integer\",\"exclusiveMinimum\":0},\"description\":")
+    std.json.push_str(mut b, doc)
+    b.push_byte('}')
+    b.to_str() ?? "{\"type\":\"array\"}"
+}
+
+pub fn prop_string_array(doc: str) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_str("{\"type\":\"array\",\"items\":{\"type\":\"string\",\"minLength\":1},\"description\":")
+    std.json.push_str(mut b, doc)
+    b.push_byte('}')
+    b.to_str() ?? "{\"type\":\"array\"}"
+}
+
+/// Build a JSON object schema from properties and required field names.
+pub fn schema_object(properties: Vec<(str, str)>, required: Vec<str>) -> mcp.Schema {
+    let b = std.bytes.Bytes.new()
+    b.push_str("{\"type\":\"object\",\"properties\":{")
+    for i in 0..properties.len() {
+        if i > 0 { b.push_byte(',') }
+        std.json.push_str(mut b, properties[i].0)
+        b.push_byte(':')
+        b.push_str(properties[i].1)
+    }
+    b.push_str("},\"required\":[")
+    for i in 0..required.len() {
+        if i > 0 { b.push_byte(',') }
+        std.json.push_str(mut b, required[i])
+    }
+    b.push_str("]}")
+    let raw = b.to_str() ?? "{}"
+    mcp.Schema.parse(raw) catch { mcp.Error { .. } => mcp.Schema.empty_object() }
+}
+
+/// Register the basic Photo Quest tools on an MCP catalog.
+pub fn build_catalog() -> mcp.Catalog fails { mcp.Error } {
+    let read_only = mcp.Tool.Annotations { read_only_hint: .Some(true), open_world_hint: .Some(false) }
+    let write = mcp.Tool.Annotations { read_only_hint: .Some(false), destructive_hint: .Some(false), open_world_hint: .Some(false) }
+
+    let paging_props: Vec<(str, str)> = [
+        ("limit", prop_int("Maximum groups to return.", .Some(1), .Some(200), .Some(50))),
+        ("offset", prop_int("Number of groups to skip.", .Some(0), Option.None, .Some(0))),
+    ]
+
+    let tools: Vec<mcp.Tool> = [
+        mcp.Tool.new(
+            "get_library",
+            "Show which Photo Quest library database is open, its path, and how many visible media items it contains.",
+            mcp.Schema.empty_object(),
+        ).with_title("Get library").with_annotations(read_only.clone()),
+
+        mcp.Tool.new(
+            "list_media",
+            "Search and page through the media library. Newest first by default; `liked` queries default to most-liked unless `sort` is set. Returns matching items plus the total match count.",
+            schema_object(
+                [
+                    ("search", prop_str("Case-insensitive title substring.")),
+                    ("tag", prop_str("Only media carrying this exact tag.")),
+                    ("type", prop_str_enum("Restrict to images or videos.", ["image", "video"])),
+                    ("folder", prop_str("Absolute folder path to filter by.")),
+                    ("subtree", prop_bool("Include media in subfolders of `folder`.")),
+                    ("liked", prop_bool("Only media with at least one like.")),
+                    ("from", prop_str_pattern("Earliest capture date (inclusive).", "^\\d{4}-\\d{2}-\\d{2}$")),
+                    ("to", prop_str_pattern("Latest capture date (inclusive).", "^\\d{4}-\\d{2}-\\d{2}$")),
+                    ("sort", prop_str_enum("Ordering: \"none\" = id ascending, \"filename\" = path order, \"likes\" = most-liked first. Omitted = newest first, or most-liked for liked queries.", ["none", "filename", "likes"])),
+                    ("limit", prop_int("Maximum items to return.", .Some(1), .Some(200), .Some(50))),
+                    ("offset", prop_int("Number of items to skip.", .Some(0), .None, .Some(0))),
+                ],
+                [],
+            ),
+        ).with_title("List media").with_annotations(read_only.clone()),
+
+        mcp.Tool.new(
+            "get_media",
+            "Fetch one media item by id, including its metadata, tags, like count, and processing status.",
+            schema_object([("id", prop_int("Media id.", .Some(1), .None, .None))], ["id"]),
+        ).with_title("Get media").with_annotations(read_only.clone()),
+
+        mcp.Tool.new(
+            "list_tags",
+            "List every tag with its usage count.",
+            mcp.Schema.empty_object(),
+        ).with_title("List tags").with_annotations(read_only.clone()),
+
+        mcp.Tool.new(
+            "list_folders",
+            "List library folders with their media counts and parent relationships.",
+            mcp.Schema.empty_object(),
+        ).with_title("List folders").with_annotations(read_only.clone()),
+
+        mcp.Tool.new(
+            "list_jobs",
+            "List transcode jobs (queued, running, paused, completed, failed) with their progress and errors.",
+            mcp.Schema.empty_object(),
+        ).with_title("List jobs").with_annotations(read_only.clone()),
+
+        mcp.Tool.new(
+            "list_duplicates",
+            "List groups of media sharing a stored content hash. Merge verifies byte identity of any copies still on disk.",
+            schema_object(paging_props, []),
+        ).with_title("List duplicates").with_annotations(read_only.clone()),
+
+        mcp.Tool.new(
+            "merge_duplicates",
+            "Merge a duplicate group into one record. Keeps the copy named by keepId when that id is one of the group ids and either its file survives or no copy survives; otherwise keeps the most mature copy (preferring copies whose files still exist). Absorbs the union of tags and the sum of likes, then deletes the other records and their files. Missing copies that are not kept are removed without verification.",
+            schema_object(
+                [
+                    ("ids", prop_id_array("Ids of the duplicate copies to merge.", 2)),
+                    ("keepId", prop_int("Id of the copy to keep; must be one of ids to take effect. A copy whose file is missing is ignored while another copy survives.", .Some(1), .None, .None)),
+                ],
+                ["ids"],
+            ),
+        ).with_title("Merge duplicates").with_annotations(
+            mcp.Tool.Annotations {
+                read_only_hint: .Some(false),
+                destructive_hint: .Some(true),
+                open_world_hint: .Some(false),
+            },
+        ),
+
+        mcp.Tool.new(
+            "list_failed",
+            "List media whose file is missing or unreadable, or whose processing failed, grouped by content hash where available.",
+            schema_object(paging_props, []),
+        ).with_title("List failed media").with_annotations(read_only.clone()),
+
+        mcp.Tool.new(
+            "get_storage",
+            "Report disk usage for the database, transcodes, and originals, plus free space on each volume.",
+            mcp.Schema.empty_object(),
+        ).with_title("Get storage usage").with_annotations(read_only.clone()),
+
+        mcp.Tool.new(
+            "scan_folder",
+            "Index a folder on the Photo Quest server machine. Returns immediately with a scan id and the number of new files queued.",
+            schema_object(
+                [("path", prop_str_min("Absolute path to a folder on the machine running Photo Quest.", 1))],
+                ["path"],
+            ),
+        ).with_title("Scan folder").with_annotations(write.clone()),
+
+        mcp.Tool.new(
+            "update_media_tags",
+            "Replace the tag list for one media item. Pass an empty array to clear its tags. Duplicate tags are removed.",
+            schema_object(
+                [
+                    ("id", prop_int("Media id.", .Some(1), .None, .None)),
+                    ("tags", prop_string_array("Complete replacement tag list.")),
+                ],
+                ["id", "tags"],
+            ),
+        ).with_title("Update media tags").with_annotations(
+            mcp.Tool.Annotations {
+                read_only_hint: .Some(false),
+                destructive_hint: .Some(false),
+                idempotent_hint: .Some(true),
+                open_world_hint: .Some(false),
+            },
+        ),
+
+        mcp.Tool.new(
+            "like_media",
+            "Add likes to one media item. Returns the updated item with its new like count.",
+            schema_object(
+                [
+                    ("id", prop_int("Media id.", .Some(1), .None, .None)),
+                    ("count", prop_int("Number of likes to add.", .Some(1), .Some(30), .Some(1))),
+                ],
+                ["id"],
+            ),
+        ).with_title("Like media").with_annotations(write),
+    ]
+
+    mcp.Catalog.new(tools: tools)?
+}
+
+
+
+
+
+
+

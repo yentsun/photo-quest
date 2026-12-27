@@ -1,0 +1,197 @@
+namespace photo_quest_mcp
+
+/// An MCP tool failure returned by the Photo Quest HTTP API.
+pub struct ApiError {
+    pub message: str
+    pub status: u16
+    pub code: str
+    pub reconciled: Option<i64>
+}
+
+/// Format an API error into the tool error result, including its code and reconciled count.
+pub fn api_error_result(err: ApiError) -> mcp.Tool.Result {
+    let out = std.text.with_capacity(err.message.len() + err.code.len() + 24)
+    out.push(err.message)
+    if err.code.len() > 0 || err.reconciled is .Some(_) {
+        out.push(" (")
+        if err.code.len() > 0 {
+            out.push(err.code)
+        }
+        if err.reconciled is .Some(n) {
+            if err.code.len() > 0 {
+                out.push(", ")
+            }
+            out.push("reconciled=")
+            std.text.push_i64(mut out, n)
+        }
+        out.push(")")
+    }
+    mcp.Tool.Result.error(out)
+}
+
+/// Look up a path template in a list of `(name, template)` route pairs.
+pub fn route_path(routes: Vec<(str, str)>, name: str) -> str {
+    for r in routes {
+        if r.0 == name {
+            return r.1.clone()
+        }
+    }
+    ""
+}
+
+/// Substitute the `:id` placeholder in a shared route template.
+pub fn with_id(route: str, id: i64) -> str {
+    let at = route.find(":id") ?? return route.clone()
+    let out = std.text.with_capacity(route.len() + 12)
+    out.push(route[0..at])
+    std.text.push_i64(mut out, id)
+    out.push(route[at + 3..route.len()])
+    out
+}
+
+priv fn hex_digit(n: u8) -> u8 {
+    if n < 10 { return 48 + n }
+    87 + n
+}
+
+/// Percent-encode one URL path segment.
+pub fn encode_path_segment(value: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let bytes = std.bytes.of_str(value)
+    for byte in bytes {
+        let b = byte
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.' || b == '~'
+        if ok {
+            out.push_byte(b)
+        } else {
+            out.push_byte('%')
+            out.push_byte(hex_digit(b >> 4))
+            out.push_byte(hex_digit(b & 0x0F))
+        }
+    }
+    out.to_str() ?? ""
+}
+
+/// Decode one JSON value from text.
+pub fn decode_value(text: str) -> Option<std.json.Value> {
+    let value = std.json.decode_value_bytes(text, 64) catch {
+        std.json.Bad { .. } => return Option.None,
+    }
+    Option.Some(value)
+}
+
+/// Read text from a client response, tolerating non-UTF-8.
+pub fn response_text(resp: http.ClientResponse) -> str {
+    std.text.from_utf8_slice(resp.bytes()) ?? ""
+}
+
+/// Build an error from a non-2xx response body.
+pub fn error_from_response(resp: http.ClientResponse) -> ApiError {
+    let text = response_text(resp)
+    let status = resp.status
+    let fallback = "Photo Quest request failed (${status})"
+    if text.len() == 0 {
+        return ApiError { message: fallback, status, code: "", reconciled: .None }
+    }
+    let data = decode_value(text) ?? return ApiError { message: fallback, status, code: "", reconciled: .None }
+    let message = match val_field(data, "error") {
+        .Some(v) => val_str(v) ?? fallback,
+        .None => fallback,
+    }
+    let code = match val_field(data, "code") {
+        .Some(v) => val_str(v) ?? "",
+        .None => "",
+    }
+    let reconciled: Option<i64> = match val_field(data, "reconciled") {
+        .Some(v) => val_i64(v),
+        .None => Option.None,
+    }
+    ApiError { message, status, code, reconciled }
+}
+
+/// Perform one API request and return its decoded JSON body or an API error.
+pub fn api_request(
+    method: str,
+    path: str,
+    query: Vec<(str, str)>,
+    body: Option<str>,
+) -> Result<std.json.Value, ApiError> needs { http.Client, std.sys.Env } {
+    let base = base_url_from_env()
+    let url = "${base}${path}${encode_query(query)}"
+    let req = match method {
+        "POST" => http.ClientRequest.post(url),
+        "PATCH" => http.ClientRequest.patch(url),
+        "PUT" => http.ClientRequest.put(url),
+        "DELETE" => http.ClientRequest.delete(url),
+        _ => http.ClientRequest.get(url),
+    }
+    let req = req.with_timeout(http.ClientTimeout {
+        connect_ms: 10000,
+        headers_ms: 30000,
+        total_ms: DEFAULT_TIMEOUT_MS,
+        idle_ms: 30000,
+    })
+    let req = match body {
+        .Some(text) => req.with_json_body(text),
+        .None => req,
+    }
+    let resp = http.Client.execute(req) catch {
+        e => return .Err(connection_error(e, base)),
+    }
+    if resp.status < 200 || resp.status >= 300 {
+        return .Err(error_from_response(resp))
+    }
+    let text = response_text(resp)
+    if text.len() == 0 {
+        return .Ok(std.json.Value.Null)
+    }
+    match decode_value(text) {
+        .Some(v) => .Ok(v),
+        .None => .Ok(.Str { value: text }),
+    }
+}
+
+priv fn connection_error(err: http.ClientError, base: str) -> ApiError {
+    let detail = match err {
+        .Request { method: _, url: _, kind } => describe_request_error(kind),
+        .Response { method: _, url: _, status: _, headers: _, body: _, kind } => describe_response_error(kind),
+    }
+    ApiError {
+        message: "Cannot reach Photo Quest at ${base}: ${detail}",
+        status: 0,
+        code: "",
+        reconciled: .None,
+    }
+}
+
+priv fn describe_request_error(kind: http.RequestError) -> str {
+    match kind {
+        .InvalidUrl { detail } => "invalid URL (${detail})",
+        .InvalidHeader { err: _ } => "invalid header",
+        .Insecure => "insecure connection refused",
+        .PrivateAddress { host: _, addr: _ } => "private address refused",
+        .Downgrade { target: _ } => "HTTPS downgrade refused",
+        .BadRedirect { detail } => "bad redirect (${detail})",
+        .TooManyRedirects { max: _ } => "too many redirects",
+        .Connect { detail } => "connection failed (${detail})",
+        .Dns { host: _, detail } => "DNS lookup failed (${detail})",
+        .Tls { kind: _, detail } => "TLS failed (${detail})",
+        .Timeout { phase: _ } => "no response within ${DEFAULT_TIMEOUT_MS} ms",
+        .Cancelled => "request cancelled",
+        .Transport { detail } => "transport failed (${detail})",
+        .BodyRead { detail } => "body read failed (${detail})",
+    }
+}
+
+priv fn describe_response_error(kind: http.ResponseError) -> str {
+    match kind {
+        .Status => "request failed",
+        .BodyTooLarge { seen: _, max: _ } => "response too large",
+        .Decode { detail } => "decode failed (${detail})",
+        .Malformed { detail } => "malformed response (${detail})",
+    }
+}
+
+
+
+

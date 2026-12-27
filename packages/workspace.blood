@@ -1,5 +1,5 @@
 Workspace {
-    members: ["shared/blood", "server/blood", "worker/blood"]
+    members: ["shared/blood", "server/blood", "worker/blood", "mcp/blood"]
     grants: [
         Grant { via: ["http", "schedule"], caps: [.Clock] }
         Grant { via: ["http", "tls"], caps: [.Fs] }

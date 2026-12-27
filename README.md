@@ -107,6 +107,8 @@ environment:  PHOTO_QUEST_URL=<photo-quest-url>   # optional
 
 `PHOTO_QUEST_URL` defaults to the `serverPort` from `config.json` (`http://localhost:7837` unless changed).
 
+The protocol runs in the Blood server compiled from `packages/mcp/blood/`; `index.js` builds it with the Blood toolchain if needed and then serves stdio.
+
 | Tool | Purpose |
 |------|---------|
 | `get_library` | Show the open database and its item count |

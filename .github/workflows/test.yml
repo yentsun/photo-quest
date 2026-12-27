@@ -32,7 +32,7 @@ jobs:
 
       - name: Fetch Blood package dependencies
         run: |
-          for dir in packages/shared packages/server packages/worker; do
+          for dir in packages/shared packages/server packages/worker packages/mcp; do
             (cd "$dir" && blood pkg fetch)
           done
 

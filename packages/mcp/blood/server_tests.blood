@@ -1,0 +1,159 @@
+namespace photo_quest_mcp
+
+priv fn rpc_req(id: str, method: str, params: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"$method\",\"params\":$params}"
+}
+
+priv fn make_ready(mut session: mcp.Session) {
+    let init = rpc_req("1", "initialize", "{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"clientInfo\":{\"name\":\"cli\",\"version\":\"1.0\"}}")
+    assert session.feed(init) is .None
+    let _ = session.take_outbound()
+    let ev = session.feed("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}")
+    assert ev is .Some(.Initialized)
+    assert session.phase() is .Ready
+}
+
+priv fn test_call(name: str, args: str) -> mcp.Tool.Call {
+    let session = create_session() catch { _ => assert false }
+    make_ready(mut session)
+    let body = "{\"name\":\"${name}\",\"arguments\":${args}}"
+    let ev = session.feed(rpc_req("9", "tools/call", body))
+    match move ev {
+        .Some(.CallTool(call)) => call,
+        _ => assert false,
+    }
+}
+
+test "catalog exposes the basic Photo Quest tool set" {
+    let catalog = build_catalog() catch { _ => assert false }
+    let tools = catalog.tools()
+    let names = Vec.new<str>()
+    for t in tools {
+        names.push(t.name.clone())
+        assert t.description is .Some(_)
+    }
+    let expected = [
+        "get_library",
+        "get_media",
+        "get_storage",
+        "like_media",
+        "list_duplicates",
+        "list_failed",
+        "list_folders",
+        "list_jobs",
+        "list_media",
+        "list_tags",
+        "merge_duplicates",
+        "scan_folder",
+        "update_media_tags",
+    ]
+    for name in expected {
+        assert names.contains(name)
+    }
+    assert names.len() == expected.len()
+}
+
+test "catalog schemas carry defaults and required fields" {
+    let catalog = build_catalog() catch { _ => assert false }
+    for t in catalog.tools() {
+        if t.name == "list_media" {
+            assert t.input_schema.as_str().contains("\"limit\"")
+            assert t.input_schema.as_str().contains("\"default\":50")
+            assert t.input_schema.as_str().contains("\"offset\"")
+        }
+        if t.name == "get_media" {
+            assert t.input_schema.as_str().contains("\"required\":[\"id\"]")
+        }
+        if t.name == "merge_duplicates" {
+            let annotations = t.annotations ?? assert false
+            assert annotations.destructive_hint == .Some(true)
+            assert annotations.open_world_hint == .Some(false)
+        }
+        if t.name == "update_media_tags" {
+            let annotations = t.annotations ?? assert false
+            assert annotations.idempotent_hint == .Some(true)
+        }
+    }
+}
+
+test "schema helpers build object schemas with properties" {
+    let schema = schema_object(
+        [("search", prop_str("Title substring.")), ("limit", prop_int("Max.", .Some(1), .Some(200), .Some(50)))],
+        [],
+    )
+    let raw = schema.as_str()
+    assert raw.contains("\"type\":\"object\"")
+    assert raw.contains("\"search\"")
+    assert raw.contains("\"default\":50")
+    assert raw.contains("\"required\":[]")
+    assert schema_object([("id", prop_int("Id.", .Some(1), .None, .None))], ["id"]).as_str().contains("\"required\":[\"id\"]")
+}
+
+test "session initializes and lists the Photo Quest tools" {
+    let session = create_session() catch { _ => assert false }
+    assert session.phase() is .Uninitialized
+    make_ready(mut session)
+    assert session.feed(rpc_req("2", "tools/list", "{}")) is .None
+    let out = session.take_outbound()
+    assert out.len() == 1
+    let text = std.text.from_utf8_slice(out[0].bytes.view_of()) ?? ""
+    assert text.contains("\"name\":\"list_media\"")
+    assert text.contains("\"name\":\"merge_duplicates\"")
+}
+
+test "invalid tool arguments are rejected before reaching the API" {
+    provide { http.Client.Stub(.empty()), std.sys.Env.Test } {
+        let result = call_tool(test_call("get_media", "{\"id\":-1}"))
+        assert result.is_error()
+        assert result_text(result) == "id must be a positive integer"
+    }
+}
+
+test "tool calls use the shared routes and JSON bodies" {
+    provide { http.Client.Stub(.empty()), std.sys.Env.Test } {
+                http.ClientStubCtrl.on_post("/media/scan", 200, "{\"scanId\":3,\"total\":12}")
+        http.ClientStubCtrl.on_patch("/media/5/like", 200, "{\"id\":5,\"likes\":2,\"tags\":[\"keep\"]}")
+        http.ClientStubCtrl.on_patch("/media/5/tags", 200, "{\"id\":5,\"tags\":[\"keep\"]}")
+        http.ClientStubCtrl.on_post("/duplicates/merge", 200, "{\"media\":{\"id\":5,\"tags\":\"[\\\"keep\\\"]\"},\"merged\":1,\"deletedFiles\":1}")
+
+        let scan = call_tool(test_call("scan_folder", "{\"path\":\"/media/photos\"}"))
+        assert !scan.is_error()
+        assert result_text(scan) == "{\"scanId\":3,\"total\":12}"
+
+        let liked = call_tool(test_call("like_media", "{\"id\":5,\"count\":2}"))
+        assert !liked.is_error()
+        assert result_text(liked) == "{\"id\":5,\"likes\":2,\"tags\":[\"keep\"]}"
+
+        let tagged = call_tool(test_call("update_media_tags", "{\"id\":5,\"tags\":[\"keep\"]}"))
+        assert !tagged.is_error()
+        assert result_text(tagged) == "{\"id\":5,\"tags\":[\"keep\"]}"
+
+        let merged = call_tool(test_call("merge_duplicates", "{\"ids\":[5,9],\"keepId\":5}"))
+        assert !merged.is_error()
+        assert result_text(merged).contains("\"tags\":[\"keep\"]")
+    }
+}
+
+test "API errors are reported as tool errors without crashing" {
+    provide { http.Client.Stub(.empty()), std.sys.Env.Test } {
+                http.ClientStubCtrl.on_get("/media/99", 404, "{\"error\":\"Media not found\"}")
+        let result = call_tool(test_call("get_media", "{\"id\":99}"))
+        assert result.is_error()
+        assert result_text(result) == "Media not found"
+    }
+}
+
+test "tool errors include the API code and reconciled count" {
+    provide { http.Client.Stub(.empty()), std.sys.Env.Test } {
+                http.ClientStubCtrl.on_post("/duplicates/merge", 409, "{\"error\":\"These items are no longer duplicates; their hashes were refreshed\",\"code\":\"STALE_DUPLICATES\",\"reconciled\":2}")
+        let result = call_tool(test_call("merge_duplicates", "{\"ids\":[5,9]}"))
+        assert result.is_error()
+        assert result_text(result) == "These items are no longer duplicates; their hashes were refreshed (STALE_DUPLICATES, reconciled=2)"
+    }
+}
+
+
+
+
+
+

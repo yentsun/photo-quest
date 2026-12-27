@@ -1,0 +1,7 @@
+namespace photo_quest_mcp
+
+test "resolve_base_url defaults to the local server and trims trailing slashes" {
+    assert resolve_base_url("") == default_base_url()
+    assert resolve_base_url("  http://media.local:9000/  ") == "http://media.local:9000"
+    assert default_base_url() == "http://localhost:7837"
+}

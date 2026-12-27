@@ -38,6 +38,9 @@ jobs:
       - name: Run server tests
         run: pnpm --filter @photo-quest/server test
 
+      - name: Run MCP tests
+        run: pnpm --filter @photo-quest/mcp test
+
       - name: Build web frontend
         run: pnpm build
 

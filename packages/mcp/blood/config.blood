@@ -1,0 +1,41 @@
+namespace photo_quest_mcp
+
+/// Port of the local Photo Quest server used when no override is supplied.
+pub const SERVER_PORT: u16 = 7837
+
+/// Default upper bound for a single API request, in milliseconds. A merge hashes
+/// multi-MB files server-side, so a single request can legitimately take minutes.
+pub const DEFAULT_TIMEOUT_MS: u64 = 120000
+
+/// Base URL used when no override is supplied.
+pub fn default_base_url() -> str {
+    "http://localhost:${SERVER_PORT}"
+}
+
+/// Normalise a base URL by trimming whitespace and trailing slashes so route
+/// paths can be appended without producing `//` segments.
+pub fn normalize_base_url(value: str) -> str {
+    let trimmed = std.text.trim(value)
+    let end = trimmed.len()
+    while end > 0 && trimmed.byte(end - 1) == '/' {
+        end -= 1
+    }
+    trimmed[0..end].clone()
+}
+
+/// Resolve the Photo Quest base URL from an explicit value, falling back to the
+/// local default when it is blank.
+pub fn resolve_base_url(value: str) -> str {
+    let trimmed = std.text.trim(value)
+    if trimmed.len() == 0 {
+        return default_base_url()
+    }
+    normalize_base_url(trimmed)
+}
+
+/// Read `PHOTO_QUEST_URL` from the environment and resolve it.
+pub fn base_url_from_env() -> str needs { std.sys.Env } {
+    let raw = std.sys.Env.var("PHOTO_QUEST_URL") ?? ""
+    resolve_base_url(raw)
+}
+

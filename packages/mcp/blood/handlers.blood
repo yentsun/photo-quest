@@ -1,0 +1,271 @@
+namespace photo_quest_mcp
+
+pub fn media_route(name: str) -> str {
+    route_path(photo_quest_shared.api_routes(), name)
+}
+
+priv fn merge_list(items: Vec<i64>) -> bool {
+    items.len() >= 2
+}
+
+priv fn merge_body(items: Vec<i64>, keep: Option<i64>) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_str("{\"ids\":[")
+    for i in 0..items.len() {
+        if i > 0 { b.push_byte(',') }
+        b.push_i64(items[i])
+    }
+    b.push_byte(']')
+    if keep is .Some(id) {
+        b.push_str(",\"keepId\":")
+        b.push_i64(id)
+    }
+    b.push_byte('}')
+    b.to_str() ?? "{}"
+}
+
+priv fn tags_body(tags: Vec<str>) -> str {
+    let unique = Vec.new<str>()
+    for t in tags {
+        let trimmed = std.text.trim(t)
+        if trimmed.len() == 0 { continue }
+        if unique.contains(trimmed.clone()) { continue }
+        unique.push(trimmed.clone())
+    }
+    let b = std.bytes.Bytes.new()
+    b.push_str("{\"tags\":[")
+    for i in 0..unique.len() {
+        if i > 0 { b.push_byte(',') }
+        std.json.push_str(mut b, unique[i])
+    }
+    b.push_str("]}")
+    b.to_str() ?? "{\"tags\":[]}"
+}
+
+/// Run one MCP tool call and produce its result (including API failures).
+pub fn call_tool(call: mcp.Tool.Call) -> mcp.Tool.Result needs { http.Client, std.sys.Env } {
+    let args = match parse_args(call.arguments_raw) {
+        .Ok(a) => a,
+        .Err(bad) => return mcp.Tool.Result.error(bad),
+    }
+    let name = call.name
+
+    match name {
+        "get_library" => match api_request("GET", media_route("libraryStatus"), [], .None) {
+            .Ok(v) => json_result(std.json.encode(v)),
+            .Err(e) => api_error_result(e),
+        },
+        "list_media" => {
+            let limit = args_int(args, "limit") ?? 50
+            let offset = args_int(args, "offset") ?? 0
+            if limit < 1 || limit > 200 { return mcp.Tool.Result.error("limit must be between 1 and 200") }
+            if offset < 0 { return mcp.Tool.Result.error("offset must be 0 or greater") }
+            let query = Vec.new<(str, str)>()
+            match args_str(args, "search") { .Some(s) => query.push(("search", s)), .None => () }
+            match args_str(args, "tag") { .Some(s) => query.push(("tag", s)), .None => () }
+            match args_str(args, "type") {
+                .Some(t) => {
+                    if t != "image" && t != "video" { return mcp.Tool.Result.error("type must be image or video") }
+                    query.push(("type", t))
+                },
+                .None => (),
+            }
+            match args_str(args, "folder") { .Some(s) => query.push(("folder", s)), .None => () }
+            if args_bool(args, "subtree") ?? false { query.push(("subtree", "1")) }
+            if args_bool(args, "liked") ?? false { query.push(("liked", "1")) }
+            match args_str(args, "from") {
+                .Some(s) => {
+                    if !is_iso_date(s) { return mcp.Tool.Result.error("from must be YYYY-MM-DD") }
+                    query.push(("from", s))
+                },
+                .None => (),
+            }
+            match args_str(args, "to") {
+                .Some(s) => {
+                    if !is_iso_date(s) { return mcp.Tool.Result.error("to must be YYYY-MM-DD") }
+                    query.push(("to", s))
+                },
+                .None => (),
+            }
+            match args_str(args, "sort") {
+                .Some(s) => {
+                    if s != "none" && s != "filename" && s != "likes" { return mcp.Tool.Result.error("sort must be none, filename, or likes") }
+                    query.push(("sort", s))
+                },
+                .None => (),
+            }
+            query.push(("limit", int_str(limit)))
+            query.push(("offset", int_str(offset)))
+            match api_request("GET", media_route("media"), query, .None) {
+                .Ok(v) => {
+                    let total = val_i64(val_field(v, "total") ?? .Null) ?? 0
+                    let items = match val_field(v, "items") {
+                        .Some(.List { items }) => {
+                            let out = std.buf.new<std.json.Value>()
+                            for i in 0..items.len() {
+                                out.push(parse_media_row(items[i].clone()))
+                            }
+                            out
+                        },
+                        _ => std.buf.new<std.json.Value>(),
+                    }
+                    let b = std.bytes.Bytes.new()
+                    b.push_str("{\"total\":")
+                    b.push_i64(total)
+                    b.push_str(",\"items\":")
+                    b.push_str(std.json.encode(std.json.Value.List { items }))
+                    b.push_byte('}')
+                    json_result(b.to_str() ?? "{}")
+                },
+                .Err(e) => api_error_result(e),
+            }
+        },
+        "get_media" => {
+            let id = args_int(args, "id") ?? return mcp.Tool.Result.error("id must be a positive integer")
+            if id < 1 { return mcp.Tool.Result.error("id must be a positive integer") }
+            let route = with_id(media_route("mediaById"), id)
+            match api_request("GET", route, [], .None) {
+                .Ok(v) => json_result(std.json.encode(parse_media_row(v))),
+                .Err(e) => api_error_result(e),
+            }
+        },
+        "list_tags" => match api_request("GET", media_route("tags"), [], .None) {
+            .Ok(v) => json_result(std.json.encode(v)),
+            .Err(e) => api_error_result(e),
+        },
+        "list_folders" => match api_request("GET", media_route("folders"), [], .None) {
+            .Ok(v) => json_result(std.json.encode(v)),
+            .Err(e) => api_error_result(e),
+        },
+        "list_jobs" => match api_request("GET", media_route("jobs"), [], .None) {
+            .Ok(v) => json_result(std.json.encode(v)),
+            .Err(e) => api_error_result(e),
+        },
+        "list_duplicates" | "list_failed" => {
+            let limit = args_int(args, "limit") ?? 50
+            let offset = args_int(args, "offset") ?? 0
+            if limit < 1 || limit > 200 { return mcp.Tool.Result.error("limit must be between 1 and 200") }
+            if offset < 0 { return mcp.Tool.Result.error("offset must be 0 or greater") }
+            let key = if name == "list_duplicates" { "duplicates" } else { "failed" }
+            let query: Vec<(str, str)> = [("limit", int_str(limit)), ("offset", int_str(offset))]
+            match api_request("GET", media_route(key), query, .None) {
+                .Ok(v) => json_result(std.json.encode(parse_groups(v))),
+                .Err(e) => api_error_result(e),
+            }
+        },
+        "merge_duplicates" => {
+            let ids = args_int_list(args, "ids") ?? return mcp.Tool.Result.error("ids must be an array of positive integers")
+            if !merge_list(ids) { return mcp.Tool.Result.error("ids must contain at least 2 ids") }
+            for id in ids {
+                if id < 1 { return mcp.Tool.Result.error("ids must be positive integers") }
+            }
+            let keep = args_int(args, "keepId")
+            match keep {
+                .Some(k) => if k < 1 { return mcp.Tool.Result.error("keepId must be a positive integer") },
+                .None => (),
+            }
+            let body = merge_body(ids, keep)
+            match api_request("POST", media_route("duplicatesMerge"), [], .Some(body)) {
+                .Ok(v) => {
+                    match val_field(v, "media") {
+                        .Some(media) => {
+                            let parsed = parse_media_row(media)
+                            let b = std.bytes.Bytes.new()
+                            b.push_str("{\"media\":")
+                            b.push_str(std.json.encode(parsed))
+                            let rest = remaining_fields(v, "media")
+                            for entry in rest {
+                                b.push_byte(',')
+                                std.json.push_str(mut b, entry.0)
+                                b.push_byte(':')
+                                b.push_str(std.json.encode(entry.1))
+                            }
+                            b.push_byte('}')
+                            json_result(b.to_str() ?? "{}")
+                        },
+                        .None => json_result(std.json.encode(v)),
+                    }
+                },
+                .Err(e) => api_error_result(e),
+            }
+        },
+        "get_storage" => match api_request("GET", media_route("storage"), [], .None) {
+            .Ok(v) => json_result(std.json.encode(v)),
+            .Err(e) => api_error_result(e),
+        },
+        "scan_folder" => {
+            let path = args_str(args, "path") ?? return mcp.Tool.Result.error("path must be a non-empty string")
+            if path.len() == 0 { return mcp.Tool.Result.error("path must be a non-empty string") }
+            let body = "{\"path\":${json_quote(path)}}"
+            match api_request("POST", media_route("mediaScan"), [], .Some(body)) {
+                .Ok(v) => json_result(std.json.encode(v)),
+                .Err(e) => api_error_result(e),
+            }
+        },
+        "update_media_tags" => {
+            let id = args_int(args, "id") ?? return mcp.Tool.Result.error("id must be a positive integer")
+            if id < 1 { return mcp.Tool.Result.error("id must be a positive integer") }
+            let tags = args_str_list(args, "tags") ?? return mcp.Tool.Result.error("tags must be an array of strings")
+            for tag in tags {
+                if tag.len() == 0 { return mcp.Tool.Result.error("tags must be non-empty strings") }
+            }
+            let route = with_id(media_route("mediaTags"), id)
+            match api_request("PATCH", route, [], .Some(tags_body(tags))) {
+                .Ok(v) => json_result(std.json.encode(parse_media_row(v))),
+                .Err(e) => api_error_result(e),
+            }
+        },
+        "like_media" => {
+            let id = args_int(args, "id") ?? return mcp.Tool.Result.error("id must be a positive integer")
+            if id < 1 { return mcp.Tool.Result.error("id must be a positive integer") }
+            let count = args_int(args, "count") ?? 1
+            if count < 1 || count > 30 { return mcp.Tool.Result.error("count must be between 1 and 30") }
+            let route = with_id(media_route("mediaLike"), id)
+            match api_request("PATCH", route, [("count", int_str(count))], .None) {
+                .Ok(v) => json_result(std.json.encode(parse_media_row(v))),
+                .Err(e) => api_error_result(e),
+            }
+        },
+        _ => mcp.Tool.Result.error("Unknown tool: ${name}"),
+    }
+}
+
+priv fn json_quote(value: str) -> str {
+    let b = std.bytes.Bytes.new()
+    std.json.push_str(mut b, value)
+    b.to_str() ?? "\"\""
+}
+
+priv fn remaining_fields(v: std.json.Value, skip: str) -> Vec<(str, std.json.Value)> {
+    let out = Vec.new<(str, std.json.Value)>()
+    match v {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                if keys[i] == skip { continue }
+                out.push((keys[i].clone(), values[i].clone()))
+            }
+        },
+        _ => (),
+    }
+    out
+}
+
+priv fn parse_args(raw: str) -> Result<Args, str> {
+    let parsed = args_parse(raw) catch {
+        bad => return .Err(bad.format()),
+    }
+    .Ok(parsed)
+}
+
+
+
+
+
+
+
+
+
+
+
+
+

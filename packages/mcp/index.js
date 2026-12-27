@@ -3,18 +3,18 @@
  * @file Entry point for the Photo Quest MCP server (stdio transport).
  *
  * Point an MCP client at this file and set `PHOTO_QUEST_URL` when Photo Quest
- * is not running on the default local port.
+ * is not running on the default local port. The protocol runs in the Blood
+ * server (`blood/bin/photo-quest-mcp`), built by `blood/build.mjs`.
  */
 
-import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { createClient } from './src/client.js';
-import { resolveBaseUrl } from './src/config.js';
-import { createMcpServer } from './src/server.js';
+import { spawnSync } from 'node:child_process';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const baseUrl = resolveBaseUrl();
-const server = createMcpServer(createClient({ baseUrl }));
+const dir = path.dirname(fileURLToPath(import.meta.url));
+const build = spawnSync(process.execPath, [path.join(dir, 'blood', 'build.mjs')], { stdio: 'inherit' });
+if (build.status !== 0) process.exit(build.status ?? 1);
 
-await server.connect(new StdioServerTransport());
-
-/* stdout carries the protocol, so diagnostics go to stderr. */
-console.error(`[photo-quest-mcp] connected to ${baseUrl}`);
+const binName = process.platform === 'win32' ? 'photo-quest-mcp.exe' : 'photo-quest-mcp';
+const result = spawnSync(path.join(dir, 'blood', 'bin', binName), [], { stdio: 'inherit' });
+process.exit(result.status ?? 1);
