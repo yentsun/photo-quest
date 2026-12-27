@@ -6,8 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { bloodEnv, findBlood } from './blood-tool.mjs';
 
 const dir = path.dirname(fileURLToPath(import.meta.url));
-const result = spawnSync(findBlood(), ['test'], {
-  cwd: dir,
+const result = spawnSync(findBlood(), ['test', 'photo_quest_shared'], {
+  cwd: path.join(dir, '..', '..'),
   env: bloodEnv(),
   stdio: 'inherit',
 });

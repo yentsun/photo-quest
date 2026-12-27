@@ -1,0 +1,382 @@
+namespace photo_quest_server
+
+pub fn normalize_ids(ids: Vec<i64>) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for id in ids {
+        if id <= 0 { continue }
+        if !out.contains(id) { out.push(id) }
+    }
+    out
+}
+
+pub fn placeholders(n: u64) -> str {
+    let parts: Vec<str> = []
+    for _ in 0..n { parts.push("?") }
+    std.text.join(parts, ", ")
+}
+
+pub fn ids_params(ids: Vec<i64>) -> Vec<SqlParam> {
+    let p: Vec<SqlParam> = []
+    for id in ids { p.push(SqlParam.Int(id)) }
+    p
+}
+
+pub fn query_media_by_ids(db: u64, ids: Vec<i64>) -> Vec<Media> needs { Sqlite } fails { DbError } {
+    let ph = placeholders(ids.len())
+    let sql = "SELECT $MEDIA_COLS FROM media WHERE hidden = 0 AND id IN ($ph)"
+    let rows = query_rows(db, sql, ids_params(ids).view_of())?
+    let out: Vec<Media> = []
+    for r in rows { out.push(read_media(r)) }
+    out
+}
+
+pub struct VerifiedGroup {
+    pub hash: str,
+    pub items: Vec<Media>,
+    pub existing: Vec<i64>,
+}
+
+priv fn hash_item(path: str) -> Option<str> needs { std.sys.Fs } {
+    if !is_file(path) { return .None }
+    let result = photo_quest_hash.hash_file(path) catch { std.sys.IoError { .. } => return .None }
+    .Some(result)
+}
+
+pub fn verified_group(db: u64, ids: Vec<i64>) -> Option<VerifiedGroup> needs { Sqlite, std.sys.Fs } {
+    let norm = normalize_ids(ids)
+    if norm.len() < 2 { return .None }
+    let items = query_media_by_ids(db, norm) catch { DbError { .. } => return .None }
+    if items.len() != norm.len() { return .None }
+    let existing: Vec<i64> = []
+    let content_hash: Option<str> = .None
+    let has_hash = false
+    for item in items {
+        match hash_item(item.path) {
+            .None => (),
+            .Some(h) => {
+                if !has_hash {
+                    content_hash = .Some(h)
+                    has_hash = true
+                    existing.push(item.id)
+                } else if content_hash == .Some(h) {
+                    existing.push(item.id)
+                } else {
+                    return .None
+                }
+            },
+        }
+    }
+    let final_hash = match content_hash {
+        .Some(h) => h.clone(),
+        .None => match items[0].hash {
+            .Some(h) => h.clone(),
+            .None => "",
+        },
+    }
+    .Some(VerifiedGroup { hash: final_hash, items, existing })
+}
+
+pub fn reconcile_stale_hashes(db: u64, ids: Vec<i64>) -> u64 needs { Sqlite, std.sys.Fs } {
+    let norm = normalize_ids(ids)
+    if norm.len() == 0 { return 0 }
+    let ph = placeholders(norm.len())
+    let sql = "SELECT id, path, hash FROM media WHERE id IN ($ph)"
+    let rows = query_rows(db, sql, ids_params(norm).view_of()) catch { DbError { .. } => return 0 }
+    let reconciled = 0u64
+    for r in rows {
+        let id = r.int(0)
+        let path = r.text(1)
+        let old_hash = r.opt_text(2)
+        match hash_item(path) {
+            .None => (),
+            .Some(h) => {
+                if old_hash != .Some(h.clone()) {
+                    let p: Vec<SqlParam> = [SqlParam.Text(h), SqlParam.Int(photo_quest_shared.HASH_VERSION.to_i64()), SqlParam.Int(id)]
+                    let _ = exec_params(db, "UPDATE media SET hash = ?, hash_version = ?, updated_at = datetime('now') WHERE id = ?", p.view_of()) catch { DbError { .. } => 0 }
+                    reconciled += 1
+                }
+            },
+        }
+    }
+    reconciled
+}
+
+pub fn selection_present(db: u64, ids: Vec<i64>) -> bool needs { Sqlite } {
+    let norm = normalize_ids(ids)
+    if norm.len() == 0 { return false }
+    let ph = placeholders(norm.len())
+    let sql = "SELECT id FROM media WHERE hidden = 0 AND id IN ($ph)"
+    let rows = query_rows(db, sql, ids_params(norm).view_of()) catch { DbError { .. } => return false }
+    rows.len() == norm.len()
+}
+
+pub fn remove_media_internal(db: u64, id: i64) -> bool needs { Sqlite, std.sys.Fs } {
+    let rows = query_rows(db, "SELECT path, transcoded_path FROM media WHERE id = ?", [SqlParam.Int(id)]) catch { DbError { .. } => return false }
+    if rows.len() == 0 { return false }
+    let file_path = rows[0].opt_text(0)
+    let transcoded = rows[0].opt_text(1)
+    let keep_file = match file_path {
+        .Some(f) => referenced_by_another(db, id, f),
+        .None => false,
+    }
+    let keep_transcoded = match transcoded {
+        .Some(t) => referenced_by_another(db, id, t),
+        .None => false,
+    }
+    let deleted = exec_params(db, "DELETE FROM media WHERE id = ?", [SqlParam.Int(id)]) catch { DbError { .. } => 0 }
+    if deleted > 0 {
+        match file_path {
+            .Some(f) => if !keep_file { remove_file(f) },
+            .None => (),
+        }
+        match transcoded {
+            .Some(t) => if !keep_transcoded { remove_file(t) },
+            .None => (),
+        }
+    }
+    deleted > 0
+}
+
+pub fn referenced_by_another(db: u64, id: i64, file: str) -> bool needs { Sqlite } {
+    let p: Vec<SqlParam> = [SqlParam.Int(id), SqlParam.Text(file.clone()), SqlParam.Text(file.clone())]
+    let rows = query_rows(db, "SELECT id FROM media WHERE id != ? AND (path = ? OR transcoded_path = ?)", p.view_of()) catch { DbError { .. } => return true }
+    rows.len() > 0
+}
+
+pub fn remove_media(db: u64, id: i64) -> ApiResult needs { Sqlite, std.sys.Fs } {
+    let rows = query_rows(db, "SELECT path FROM media WHERE id = ?", [SqlParam.Int(id)]) catch { DbError { msg } => return api_err(500u16, msg) }
+    if rows.len() == 0 { return api_err(404u16, "Media not found") }
+    let path = rows[0].opt_text(0)
+    let deleted = remove_media_internal(db, id)
+    if !deleted { return api_err(404u16, "Media not found") }
+    let b = std.bytes.Bytes.new()
+    b.push_str("{\"deleted\":true,\"path\":")
+    jq_opt_str(mut b, path)
+    b.push_byte('}')
+    api_ok(b.to_str() ?? "{\"deleted\":true}")
+}
+
+pub fn delete_duplicates(db: u64, ids: Vec<i64>) -> ApiResult needs { Sqlite, std.sys.Fs } {
+    let group = verified_group(db, ids.clone())
+    match group {
+        .None => {
+            let norm = normalize_ids(ids)
+            let reconciled = if norm.len() >= 2 { reconcile_stale_hashes(db, norm) } else { 0 }
+            if reconciled > 0 {
+                return api_err(409u16, "These items are no longer duplicates; their hashes were refreshed")
+            }
+            api_err(400u16, "No verified duplicate group for these media items")
+        },
+        .Some(g) => {
+            let all_ids: Vec<i64> = []
+            for m in g.items { all_ids.push(m.id) }
+            if !selection_present(db, all_ids.clone()) {
+                return api_err(400u16, "No verified duplicate group for these media items")
+            }
+            let deleted_files = 0u64
+            for id in all_ids.clone() {
+                if remove_media_internal(db, id) { deleted_files += 1 }
+            }
+            let b = std.bytes.Bytes.new()
+            b.push_str("{\"deleted\":")
+            jq_u64(mut b, g.items.len())
+            b.push_str(",\"removedIds\":[")
+            let first = true
+            for id in all_ids {
+                if !first { b.push_byte(',') }
+                first = false
+                jq_int(mut b, id)
+            }
+            b.push_str("],\"deletedFiles\":")
+            jq_u64(mut b, deleted_files)
+            b.push_byte('}')
+            api_ok(b.to_str() ?? "{}")
+        },
+    }
+}
+
+pub fn delete_duplicates_by_ids(db: u64, ids: Vec<i64>) -> ApiResult needs { Sqlite, std.sys.Fs } {
+    delete_duplicates(db, ids)
+}
+
+pub fn pick_master(items: Vec<Media>, existing: Vec<i64>) -> Option<Media> {
+    if items.len() == 0 { return .None }
+    let pool: Vec<Media> = []
+    if existing.len() > 0 {
+        for m in items {
+            if existing.contains(m.id) { pool.push(m.clone()) }
+        }
+    } else {
+        for m in items { pool.push(m.clone()) }
+    }
+    if pool.len() == 0 { return .None }
+    let best = pool[0].clone()
+    for i in 1..pool.len() {
+        let c = pool[i].clone()
+        if c.created_at < best.created_at || (c.created_at == best.created_at && c.likes > best.likes) {
+            best = c.clone()
+        }
+    }
+    Option.Some(best)
+}
+
+pub fn merge_duplicates(db: u64, ids: Vec<i64>, keep_id: Option<i64>) -> ApiResult needs { Sqlite, std.sys.Fs } {
+    let group = verified_group(db, ids.clone())
+    match group {
+        .None => {
+            let norm = normalize_ids(ids)
+            let reconciled = if norm.len() >= 2 { reconcile_stale_hashes(db, norm) } else { 0 }
+            if reconciled > 0 {
+                return api_err(409u16, "These items are no longer duplicates; their hashes were refreshed")
+            }
+            api_err(400u16, "No verified duplicate group for these media items")
+        },
+        .Some(g) => {
+            let all_ids: Vec<i64> = []
+            for m in g.items { all_ids.push(m.id) }
+            if !selection_present(db, all_ids.clone()) {
+                return api_err(400u16, "No verified duplicate group for these media items")
+            }
+            let pool: Vec<Media> = []
+            if g.existing.len() > 0 {
+                for m in g.items {
+                    if g.existing.contains(m.id) { pool.push(m.clone()) }
+                }
+            } else {
+                for m in g.items { pool.push(m.clone()) }
+            }
+            let master_opt = match keep_id {
+                .Some(k) => {
+                    let found: Option<Media> = Option.None
+                    for m in pool { if m.id == k { found = Option.Some(m.clone()); break } }
+                    match found { .Some(m) => Option.Some(m.clone()), .None => pick_master(g.items.clone(), g.existing.clone()) }
+                },
+                .None => pick_master(g.items.clone(), g.existing.clone()),
+            }
+            let master = match master_opt { .Some(m) => m, .None => return api_err(400u16, "No verified duplicate group for these media items") }
+            let tag_set: Vec<str> = parse_tags(master.tags)
+            let like_sum = master.likes
+            let removal_ids: Vec<i64> = []
+            for row in g.items {
+                if row.id == master.id { continue }
+                for t in parse_tags(row.tags) {
+                    if !tag_set.contains(t) { tag_set.push(t.clone()) }
+                }
+                like_sum += row.likes
+                removal_ids.push(row.id)
+            }
+            let tags_json = tags_array_to_json(tag_set)
+            let p: Vec<SqlParam> = [SqlParam.Text(tags_json), SqlParam.Int(like_sum), SqlParam.Int(master.id)]
+            exec_params(db, "UPDATE media SET tags = ?, likes = ?, updated_at = datetime('now') WHERE id = ?", p.view_of()) catch { DbError { msg } => return api_err(500u16, msg) }
+            if removal_ids.len() > 0 {
+                let ph = placeholders(removal_ids.len())
+                let sql = "UPDATE folders SET thumbnail_media_id = ? WHERE thumbnail_media_id IN ($ph)"
+                let p2: Vec<SqlParam> = [SqlParam.Int(master.id)]
+                for id in removal_ids.clone() { p2.push(SqlParam.Int(id)) }
+                let _ = exec_params(db, sql, p2.view_of()) catch { DbError { .. } => 0 }
+            }
+            let deleted_files = 0u64
+            for id in removal_ids.clone() {
+                if remove_media_internal(db, id) { deleted_files += 1 }
+            }
+            let media = get_media_row(db, master.id) catch { DbError { msg } => return api_err(500u16, msg) }
+            let m = match media { .Some(m) => m, .None => return api_err(409u16, "The kept record disappeared during the merge") }
+            let fields = media_fields_str(m)
+            let extra = std.bytes.Bytes.new()
+            extra.push_str("\"merged\":")
+            jq_u64(mut extra, removal_ids.len())
+            extra.push_str(",\"removedIds\":[")
+            let first = true
+            for id in removal_ids {
+                if !first { extra.push_byte(',') }
+                first = false
+                jq_int(mut extra, id)
+            }
+            extra.push_str("],\"deletedFiles\":")
+            jq_u64(mut extra, deleted_files)
+            api_ok(finalize_object(move fields, extra.to_str() ?? ""))
+        },
+    }
+}
+
+pub fn list_duplicates_json(db: u64, count_only: bool, limit_opt: Option<i64>, offset_opt: Option<i64>) -> ApiResult needs { Sqlite } {
+    let totals = query_rows(db, "SELECT COUNT(*) AS groups, COALESCE(SUM(cnt - 1), 0) AS copies FROM (SELECT COUNT(*) AS cnt FROM media WHERE hidden = 0 AND hash IS NOT NULL AND hash != '' GROUP BY hash HAVING COUNT(*) > 1)", []) catch { DbError { msg } => return api_err(500u16, msg) }
+    let group_count = if totals.len() > 0 { totals[0].int(0) } else { 0 }
+    let copy_count = if totals.len() > 0 { totals[0].int(1) } else { 0 }
+    if count_only {
+        let b = std.bytes.Bytes.new()
+        b.push_str("{\"groupCount\":")
+        jq_int(mut b, group_count)
+        b.push_str(",\"copyCount\":")
+        jq_int(mut b, copy_count)
+        b.push_byte('}')
+        return api_ok(b.to_str() ?? "{}")
+    }
+    let safe_limit = match limit_opt { .Some(n) => if n > 0 { std.num.min<i64>(n, 1000) } else { 50 }, .None => 50 }
+    let safe_offset = match offset_opt { .Some(n) => if n >= 0 { n } else { 0 }, .None => 0 }
+    let hp: Vec<SqlParam> = [SqlParam.Int(safe_limit), SqlParam.Int(safe_offset)]
+    let headers = query_rows(db, "SELECT hash, COUNT(*) AS count FROM media WHERE hidden = 0 AND hash IS NOT NULL AND hash != '' GROUP BY hash HAVING COUNT(*) > 1 ORDER BY hash ASC LIMIT ? OFFSET ?", hp.view_of()) catch { DbError { msg } => return api_err(500u16, msg) }
+    if headers.len() == 0 {
+        let b = std.bytes.Bytes.new()
+        b.push_str("{\"groups\":[],\"groupCount\":")
+        jq_int(mut b, group_count)
+        b.push_str(",\"copyCount\":")
+        jq_int(mut b, copy_count)
+        b.push_byte('}')
+        return api_ok(b.to_str() ?? "{}")
+    }
+    let hashes: Vec<str> = []
+    for h in headers { hashes.push(h.text(0)) }
+    let ph = placeholders(hashes.len())
+    let sql = "SELECT $MEDIA_COLS FROM media WHERE hidden = 0 AND hash IN ($ph) ORDER BY hash ASC, COALESCE(date_taken, created_at) DESC, path DESC"
+    let ip: Vec<SqlParam> = []
+    for h in hashes { ip.push(SqlParam.Text(h.clone())) }
+    let item_rows = query_rows(db, sql, ip.view_of()) catch { DbError { msg } => return api_err(500u16, msg) }
+    let groups_items: Vec<Vec<Media>> = []
+    for _ in 0..headers.len() { groups_items.push(Vec.new<Media>()) }
+    for r in item_rows {
+        let m = read_media(r)
+        let idx = 0u64
+        match m.hash {
+            .Some(h) => {
+                for i in 0..hashes.len() {
+                    if hashes[i] == h { idx = i; break }
+                }
+            },
+            .None => (),
+        }
+        if idx < groups_items.len() { groups_items[idx].push(m) }
+    }
+    let b = std.bytes.Bytes.new()
+    b.push_str("{\"groups\":[")
+    let first = true
+    for i in 0..headers.len() {
+        if !first { b.push_byte(',') }
+        first = false
+        b.push_byte('{')
+        jq_key(mut b, "hash")
+        jq_str(mut b, headers[i].text(0))
+        b.push_byte(',')
+        jq_key(mut b, "count")
+        jq_int(mut b, groups_items[i].len().to_i64())
+        b.push_byte(',')
+        jq_key(mut b, "items")
+        write_media_array(mut b, groups_items[i].clone())
+        b.push_str(",\"ids\":[")
+        let f2 = true
+        for m in groups_items[i] {
+            if !f2 { b.push_byte(',') }
+            f2 = false
+            jq_int(mut b, m.id)
+        }
+        b.push_str("]}")
+    }
+    b.push_str("],\"groupCount\":")
+    jq_int(mut b, group_count)
+    b.push_str(",\"copyCount\":")
+    jq_int(mut b, copy_count)
+    b.push_byte('}')
+    api_ok(b.to_str() ?? "{}")
+}
+
+

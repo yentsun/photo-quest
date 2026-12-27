@@ -1,0 +1,529 @@
+namespace photo_quest_server
+
+pub struct ApiResult {
+    pub status: u16,
+    pub body: str,
+}
+
+pub fn api_ok(move body: str) -> ApiResult { ApiResult { status: 200u16, body } }
+
+pub fn api_err(status: u16, message: str) -> ApiResult {
+    ApiResult { status, body: json_error(message) }
+}
+
+pub fn api_result(status: u16, move body: str) -> ApiResult {
+    ApiResult { status, body }
+}
+
+pub fn q_get(q: Vec<(str, str)>, key: str) -> Option<str> {
+    for p in q {
+        if p.0 == key { return .Some(p.1.clone()) }
+    }
+    .None
+}
+
+pub fn q_has(q: Vec<(str, str)>, key: str) -> bool {
+    for p in q {
+        if p.0 == key { return true }
+    }
+    false
+}
+
+pub fn q_int(q: Vec<(str, str)>, key: str) -> Option<i64> {
+    let s = q_get(q, key) ?? return .None
+    let parsed = std.num.parse_i64(s) catch {
+        std.Malformed { .. } => return .None,
+        std.Overflow { .. } => return .None,
+    }
+    .Some(parsed)
+}
+
+pub fn is_digit_u8(b: u8) -> bool { b >= '0' && b <= '9' }
+
+pub fn is_date_only(s: str) -> bool {
+    if s.len() != 10 { return false }
+    let b: [u8] = s
+    if b[4] != '-' || b[7] != '-' { return false }
+    for i in 0..10u64 {
+        if i == 4 || i == 7 { continue }
+        if !is_digit_u8(b[i]) { return false }
+    }
+    true
+}
+
+pub fn days_in_month(year: i64, month: i64) -> i64 {
+    if month == 2 {
+        let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+        return if leap { 29 } else { 28 }
+    }
+    let days: Vec<i64> = [0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+    days[month.to_u64()]
+}
+
+pub fn push_2d(mut s: str, n: i64) {
+    if n < 10 { s.push_byte('0') }
+    s.push_i64(n)
+}
+
+pub fn next_day(date: str) -> str {
+    let b: [u8] = date
+    let year = ((b[0] - '0').to_i64()) * 1000 + ((b[1] - '0').to_i64()) * 100 + ((b[2] - '0').to_i64()) * 10 + ((b[3] - '0').to_i64())
+    let month = ((b[5] - '0').to_i64()) * 10 + ((b[6] - '0').to_i64())
+    let day = ((b[8] - '0').to_i64()) * 10 + ((b[9] - '0').to_i64())
+    let d = day + 1
+    let m = month
+    let y = year
+    let dm = m
+    if d > days_in_month(y, m) {
+        dm = m + 1
+        if dm > 12 { dm = 1; y += 1 }
+        let out = ""
+        out.push_i64(y)
+        out.push("-")
+        push_2d(mut out, dm)
+        out.push("-01")
+        return out
+    }
+    let out = ""
+    out.push_i64(y)
+    out.push("-")
+    push_2d(mut out, m)
+    out.push("-")
+    push_2d(mut out, d)
+    out
+}
+
+pub fn write_media_array(mut b: std.bytes.Bytes, items: Vec<Media>) {
+    b.push_byte('[')
+    let first = true
+    for m in items {
+        if !first { b.push_byte(',') }
+        first = false
+        jq_raw(mut b, media_to_json(m))
+    }
+    b.push_byte(']')
+}
+
+pub fn write_media_array_health(mut b: std.bytes.Bytes, items: Vec<(Media, Option<str>)>) {
+    b.push_byte('[')
+    let first = true
+    for item in items {
+        if !first { b.push_byte(',') }
+        first = false
+        let fields = media_fields_str(item.0)
+        let extra = std.bytes.Bytes.new()
+        jq_key(mut extra, "health")
+        jq_opt_str(mut extra, item.1)
+        jq_raw(mut b, finalize_object(move fields, extra.to_str() ?? ""))
+    }
+    b.push_byte(']')
+}
+
+pub fn list_media_ids_json(db: u64) -> ApiResult needs { Sqlite } {
+    let rows = query_rows(db, "SELECT id FROM media WHERE hidden = 0 ORDER BY id", []) catch {
+        DbError { msg } => return api_err(500u16, msg),
+    }
+    let b = std.bytes.Bytes.new()
+    b.push_str("{\"ids\":[")
+    let first = true
+    for r in rows {
+        if !first { b.push_byte(',') }
+        first = false
+        jq_int(mut b, r.int(0))
+    }
+    b.push_str("]}")
+    api_ok(b.to_str() ?? "{\"ids\":[]}")
+}
+
+pub fn list_media_json(db: u64, q: Vec<(str, str)>) -> ApiResult needs { Sqlite } {
+    let from = q_get(q, "from")
+    let to = q_get(q, "to")
+    let limit = q_int(q, "limit")
+    let offset = q_int(q, "offset")
+    let folder = q_get(q, "folder")
+    let subtree = q_get(q, "subtree") == .Some("1")
+    let liked = q_get(q, "liked") == .Some("1")
+    let random = q_get(q, "random") == .Some("1")
+    let sort = q_get(q, "sort")
+    let search = q_get(q, "search")
+    let tag = q_get(q, "tag")
+    let media_type = q_get(q, "type")
+    let undated = q_get(q, "undated") == .Some("1")
+    let days_only = q_get(q, "days") == .Some("1")
+
+    let conds: Vec<str> = ["hidden = 0"]
+    let params: Vec<SqlParam> = []
+    match folder {
+        .Some(f) => {
+            if subtree {
+                conds.push("(folder = ? OR folder LIKE ? OR folder LIKE ?)")
+                params.push(SqlParam.Text(f.clone()))
+                params.push(SqlParam.Text("${f}/%"))
+                params.push(SqlParam.Text("${f}\\%"))
+            } else {
+                conds.push("folder = ?")
+                params.push(SqlParam.Text(f))
+            }
+        },
+        .None => (),
+    }
+    if liked { conds.push("likes > 0") }
+    match search {
+        .Some(s) => {
+            let trimmed = s.trim()
+            if trimmed.len() > 0 {
+                conds.push("LOWER(title) LIKE LOWER(?)")
+                let pat = ""
+                pat.push("%")
+                pat.push(trimmed)
+                pat.push("%")
+                params.push(SqlParam.Text(pat))
+            }
+        },
+        .None => (),
+    }
+    match tag {
+        .Some(t) => {
+            conds.push("EXISTS (SELECT 1 FROM json_each(media.tags) WHERE value = ?)")
+            params.push(SqlParam.Text(t))
+        },
+        .None => (),
+    }
+    match media_type {
+        .Some(t) => { conds.push("type = ?"); params.push(SqlParam.Text(t)) },
+        .None => (),
+    }
+    let date_expr = "COALESCE(date_taken, created_at)"
+    match from {
+        .Some(f) => {
+            if is_date_only(f) {
+                conds.push("$date_expr >= ?")
+                params.push(SqlParam.Text(f))
+            }
+        },
+        .None => (),
+    }
+    match to {
+        .Some(t) => {
+            if is_date_only(t) {
+                conds.push("$date_expr < ?")
+                params.push(SqlParam.Text(next_day(t)))
+            }
+        },
+        .None => (),
+    }
+    if undated {
+        conds.push("substr($date_expr, 1, 10) NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'")
+    }
+    let where = std.text.join(conds, " AND ")
+
+    if days_only {
+        let day_prefix = "substr($date_expr, 1, 10)"
+        let day_expr = "CASE WHEN $day_prefix GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]' THEN $day_prefix ELSE 'unknown' END"
+        let sql = "SELECT $day_expr AS day, COUNT(*) AS count FROM media WHERE $where GROUP BY day ORDER BY (day = 'unknown'), day DESC"
+        let rows = query_rows(db, sql, params.view_of()) catch {
+            DbError { msg } => return api_err(500u16, msg),
+        }
+        let b = std.bytes.Bytes.new()
+        b.push_str("{\"days\":[")
+        let first = true
+        for r in rows {
+            if !first { b.push_byte(',') }
+            first = false
+            b.push_byte('{')
+            jq_key(mut b, "day")
+            jq_str(mut b, r.text(0))
+            b.push_byte(',')
+            jq_key(mut b, "count")
+            jq_int(mut b, r.int(1))
+            b.push_byte('}')
+        }
+        b.push_str("]}")
+        return api_ok(b.to_str() ?? "{\"days\":[]}")
+    }
+
+    let count_sql = "SELECT COUNT(*) AS total FROM media WHERE $where"
+    let count_rows = query_rows(db, count_sql, params.view_of()) catch {
+        DbError { msg } => return api_err(500u16, msg),
+    }
+    let total = if count_rows.len() > 0 { count_rows[0].int(0) } else { 0 }
+
+    let order_by = if random {
+        "RANDOM()"
+    } else if sort == .Some("none") {
+        "id ASC"
+    } else if sort == .Some("filename") {
+        "path ASC"
+    } else if sort == .Some("likes") {
+        "likes DESC, COALESCE(date_taken, created_at) DESC"
+    } else if liked {
+        "likes DESC"
+    } else {
+        "COALESCE(date_taken, created_at) DESC, path DESC"
+    }
+
+    let sql = "SELECT $MEDIA_COLS FROM media WHERE $where ORDER BY $order_by"
+    if limit is .Some(n) {
+        sql.push(" LIMIT ?")
+        params.push(SqlParam.Int(n))
+        if offset is .Some(o) {
+            sql.push(" OFFSET ?")
+            params.push(SqlParam.Int(o))
+        }
+    }
+    let rows = query_rows(db, sql, params.view_of()) catch {
+        DbError { msg } => return api_err(500u16, msg),
+    }
+    let items = Vec.with_capacity<Media>(rows.len())
+    for r in rows { items.push(read_media(r)) }
+    let b = std.bytes.Bytes.with_capacity(1024)
+    b.push_str("{\"items\":")
+    write_media_array(mut b, items)
+    b.push_str(",\"total\":")
+    jq_int(mut b, total)
+    b.push_byte('}')
+    api_ok(b.to_str() ?? "{\"items\":[],\"total\":0}")
+}
+
+pub fn get_media_json(db: u64, id: i64) -> ApiResult needs { Sqlite, std.sys.Fs } {
+    let media = get_media_row(db, id) catch { DbError { msg } => return api_err(500u16, msg) }
+    let m = match media { .Some(m) => m, .None => return api_err(404u16, "Media not found") }
+    let extra = std.bytes.Bytes.new()
+    if m.status == "error" {
+        let params: Vec<SqlParam> = [SqlParam.Int(id)]
+        let rows = query_rows(db, "SELECT error FROM jobs WHERE media_id = ? AND status = 'failed' ORDER BY updated_at DESC LIMIT 1", params.view_of()) catch {
+            DbError { .. } => [],
+        }
+        if rows.len() > 0 {
+            match rows[0].opt_text(0) {
+                .Some(err) => {
+                    if extra.len() > 0 { extra.push_byte(',') }
+                    jq_key(mut extra, "job_error")
+                    jq_str(mut extra, err)
+                },
+                .None => (),
+            }
+        }
+    }
+    match m.folder {
+        .Some(folder_path) => {
+            let p: Vec<SqlParam> = [SqlParam.Text(folder_path.clone())]
+            let fr = query_rows(db, "SELECT id, path, name FROM folders WHERE path = ?", p.view_of()) catch { DbError { .. } => [] }
+            if fr.len() > 0 {
+                if extra.len() > 0 { extra.push_byte(',') }
+                jq_key(mut extra, "folder_id")
+                jq_int(mut extra, fr[0].int(0))
+                // Build folder chain from ancestors down to this folder.
+                let chain: Vec<str> = []
+                let current = folder_path.clone()
+                let guard = 0u64
+                while guard < 256 {
+                    guard += 1
+                    let parent = path_dirname(current)
+                    if parent == current { break }
+                    let pp: Vec<SqlParam> = [SqlParam.Text(parent.clone())]
+                    let pr = query_rows(db, "SELECT id, path, name FROM folders WHERE path = ?", pp.view_of()) catch { DbError { .. } => [] }
+                    if pr.len() == 0 { break }
+                    let c = std.bytes.Bytes.new()
+                    c.push_byte('{')
+                    jq_key(mut c, "id")
+                    jq_int(mut c, pr[0].int(0))
+                    c.push_byte(',')
+                    jq_key(mut c, "path")
+                    jq_str(mut c, pr[0].text(1))
+                    c.push_byte(',')
+                    jq_key(mut c, "name")
+                    jq_opt_str(mut c, pr[0].opt_text(2))
+                    c.push_byte('}')
+                    chain.push(c.to_str() ?? "{}")
+                    current = parent
+                }
+                // reverse ancestors, then append target folder
+                let chained = std.bytes.Bytes.new()
+                chained.push_byte('[')
+                let first = true
+                let ci = chain.len()
+                while ci > 0 {
+                    ci -= 1
+                    if !first { chained.push_byte(',') }
+                    first = false
+                    jq_raw(mut chained, chain[ci])
+                }
+                if !first { chained.push_byte(',') }
+                chained.push_byte('{')
+                jq_key(mut chained, "id")
+                jq_int(mut chained, fr[0].int(0))
+                chained.push_byte(',')
+                jq_key(mut chained, "path")
+                jq_str(mut chained, fr[0].text(1))
+                chained.push_byte(',')
+                jq_key(mut chained, "name")
+                jq_opt_str(mut chained, fr[0].opt_text(2))
+                chained.push_byte('}')
+                chained.push_byte(']')
+                if extra.len() > 0 { extra.push_byte(',') }
+                jq_key(mut extra, "folder_chain")
+                jq_raw(mut extra, chained.to_str() ?? "[]")
+            }
+        },
+        .None => (),
+    }
+    api_ok(finalize_object(media_fields_str(m), extra.to_str() ?? ""))
+}
+
+pub fn get_media_duplicates_json(db: u64, id: i64) -> ApiResult needs { Sqlite } {
+    let params: Vec<SqlParam> = [SqlParam.Int(id)]
+    let rows = query_rows(db, "SELECT id, hash FROM media WHERE id = ? AND hidden = 0", params.view_of()) catch { DbError { msg } => return api_err(500u16, msg) }
+    if rows.len() == 0 {
+        return api_ok("{\"hash\":null,\"ids\":[],\"count\":0,\"items\":[]}")
+    }
+    let hash = rows[0].opt_text(1)
+    match hash {
+        .None => api_ok("{\"hash\":null,\"ids\":[],\"count\":0,\"items\":[]}"),
+        .Some(h) => {
+            if h.len() == 0 { return api_ok("{\"hash\":null,\"ids\":[],\"count\":0,\"items\":[]}") }
+            let p: Vec<SqlParam> = [SqlParam.Text(h.clone())]
+            let item_rows = query_rows(db, "SELECT $MEDIA_COLS FROM media WHERE hidden = 0 AND hash = ? ORDER BY COALESCE(date_taken, created_at) DESC, path DESC", p.view_of()) catch { DbError { msg } => return api_err(500u16, msg) }
+            if item_rows.len() < 2 {
+                return api_ok("{\"hash\":\"$h\",\"ids\":[],\"count\":0,\"items\":[]}")
+            }
+            let items = Vec.with_capacity<Media>(item_rows.len())
+            for r in item_rows { items.push(read_media(r)) }
+            let b = std.bytes.Bytes.new()
+            b.push_byte('{')
+            jq_key(mut b, "hash")
+            jq_str(mut b, h)
+            b.push_byte(',')
+            jq_key(mut b, "ids")
+            b.push_byte('[')
+            let first = true
+            for m in items {
+                if !first { b.push_byte(',') }
+                first = false
+                jq_int(mut b, m.id)
+            }
+            b.push_str("],")
+            jq_key(mut b, "count")
+            jq_int(mut b, items.len().to_i64())
+            b.push_byte(',')
+            jq_key(mut b, "items")
+            write_media_array(mut b, items)
+            b.push_byte('}')
+            api_ok(b.to_str() ?? "{}")
+        },
+    }
+}
+
+pub fn like_media(db: u64, id: i64, count: i64) -> ApiResult needs { Sqlite } {
+    let existing = query_rows(db, "SELECT likes FROM media WHERE id = ?", [SqlParam.Int(id)]) catch { DbError { msg } => return api_err(500u16, msg) }
+    if existing.len() == 0 { return api_err(404u16, "Media not found") }
+    let old_likes = existing[0].int(0)
+    let n = std.num.max<i64>(1, std.num.min<i64>(30, count))
+    let p: Vec<SqlParam> = [SqlParam.Int(n), SqlParam.Int(id)]
+    exec_params(db, "UPDATE media SET likes = likes + ?, updated_at = datetime('now') WHERE id = ?", p.view_of()) catch { DbError { msg } => return api_err(500u16, msg) }
+    let media = get_media_row(db, id) catch { DbError { msg } => return api_err(500u16, msg) }
+    let m = match media { .Some(m) => m, .None => return api_err(404u16, "Media not found") }
+    let fields = media_fields_str(m)
+    if old_likes == 0 {
+        let cr = query_rows(db, "SELECT COUNT(*) AS total FROM media WHERE hidden = 0 AND likes > 0", []) catch { DbError { .. } => [] }
+        let total = if cr.len() > 0 { cr[0].int(0) } else { 0 }
+        let extra = std.bytes.Bytes.new()
+        jq_key(mut extra, "likedCount")
+        jq_int(mut extra, total)
+        return api_ok(finalize_object(move fields, extra.to_str() ?? ""))
+    }
+    api_ok(finalize_object(move fields, ""))
+}
+
+pub fn reset_likes(db: u64, id: i64) -> ApiResult needs { Sqlite } {
+    let existing = query_rows(db, "SELECT likes FROM media WHERE id = ?", [SqlParam.Int(id)]) catch { DbError { msg } => return api_err(500u16, msg) }
+    if existing.len() == 0 { return api_err(404u16, "Media not found") }
+    let was_liked = existing[0].int(0) > 0
+    exec_params(db, "UPDATE media SET likes = 0, updated_at = datetime('now') WHERE id = ?", [SqlParam.Int(id)]) catch { DbError { msg } => return api_err(500u16, msg) }
+    let media = get_media_row(db, id) catch { DbError { msg } => return api_err(500u16, msg) }
+    let m = match media { .Some(m) => m, .None => return api_err(404u16, "Media not found") }
+    let fields = media_fields_str(m)
+    if was_liked {
+        let cr = query_rows(db, "SELECT COUNT(*) AS total FROM media WHERE hidden = 0 AND likes > 0", []) catch { DbError { .. } => [] }
+        let total = if cr.len() > 0 { cr[0].int(0) } else { 0 }
+        let extra = std.bytes.Bytes.new()
+        jq_key(mut extra, "likedCount")
+        jq_int(mut extra, total)
+        return api_ok(finalize_object(move fields, extra.to_str() ?? ""))
+    }
+    api_ok(finalize_object(move fields, ""))
+}
+
+pub fn rename_media(db: u64, id: i64, title: str) -> ApiResult needs { Sqlite } {
+    let clean = title.trim()
+    let p: Vec<SqlParam> = [SqlParam.Text(clean.clone()), SqlParam.Int(id)]
+    let changes = exec_params(db, "UPDATE media SET title = ?, updated_at = datetime('now') WHERE id = ?", p.view_of()) catch { DbError { msg } => return api_err(500u16, msg) }
+    if changes == 0 { return api_err(404u16, "Media not found") }
+    let media = get_media_row(db, id) catch { DbError { msg } => return api_err(500u16, msg) }
+    match media { .Some(m) => api_ok(media_to_json(m)), .None => api_err(404u16, "Media not found") }
+}
+
+pub fn tags_array_to_json(tags: Vec<str>) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_byte('[')
+    let first = true
+    for t in tags {
+        if !first { b.push_byte(',') }
+        first = false
+        jq_str(mut b, t)
+    }
+    b.push_byte(']')
+    b.to_str() ?? "[]"
+}
+
+pub fn parse_tags(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let v = std.json.decode_value_bytes(text, 32) catch { std.json.Bad { .. } => return out }
+    match v {
+        std.json.Value.List { items } => {
+            for i in 0..items.len() {
+                match items[i] {
+                    std.json.Value.Str { value } => out.push(value.clone()),
+                    _ => (),
+                }
+            }
+        },
+        _ => (),
+    }
+    out
+}
+
+pub fn update_tags(db: u64, id: i64, tags: Vec<str>) -> ApiResult needs { Sqlite } {
+    let json = tags_array_to_json(tags)
+    let p: Vec<SqlParam> = [SqlParam.Text(json), SqlParam.Int(id)]
+    let changes = exec_params(db, "UPDATE media SET tags = ?, updated_at = datetime('now') WHERE id = ?", p.view_of()) catch { DbError { msg } => return api_err(500u16, msg) }
+    if changes == 0 { return api_err(404u16, "Media not found") }
+    let media = get_media_row(db, id) catch { DbError { msg } => return api_err(500u16, msg) }
+    let m = match media { .Some(m) => m, .None => return api_err(404u16, "Media not found") }
+    let extra = std.bytes.Bytes.new()
+    jq_key(mut extra, "tagCount")
+    let cr = query_rows(db, "SELECT COUNT(DISTINCT je.value) AS total FROM media m, json_each(m.tags) je WHERE m.hidden = 0 AND json_valid(m.tags)", []) catch { DbError { .. } => [] }
+    jq_int(mut extra, if cr.len() > 0 { cr[0].int(0) } else { 0 })
+    let fields = media_fields_str(m)
+    api_ok(finalize_object(move fields, extra.to_str() ?? ""))
+}
+
+pub fn update_effect(db: u64, id: i64, config_json: Option<str>) -> ApiResult needs { Sqlite } {
+    let p: Vec<SqlParam> = [opt_text_or_null(config_json), SqlParam.Int(id)]
+    let changes = exec_params(db, "UPDATE media SET effect_config = ?, updated_at = datetime('now') WHERE id = ?", p.view_of()) catch { DbError { msg } => return api_err(500u16, msg) }
+    if changes == 0 { return api_err(404u16, "Media not found") }
+    let media = get_media_row(db, id) catch { DbError { msg } => return api_err(500u16, msg) }
+    match media { .Some(m) => api_ok(media_to_json(m)), .None => api_err(404u16, "Media not found") }
+}
+
+pub fn update_thumbnail(db: u64, id: i64, time: f64) -> ApiResult needs { Sqlite } {
+    let media = get_media_row(db, id) catch { DbError { msg } => return api_err(500u16, msg) }
+    let m = match media { .Some(m) => m, .None => return api_err(404u16, "Media not found") }
+    if m.media_type != "video" { return api_err(400u16, "Thumbnail time can only be set for video media") }
+    let p: Vec<SqlParam> = [SqlParam.Real(time), SqlParam.Int(id)]
+    exec_params(db, "UPDATE media SET thumbnail_time = ?, updated_at = datetime('now') WHERE id = ?", p.view_of()) catch { DbError { msg } => return api_err(500u16, msg) }
+    let updated = get_media_row(db, id) catch { DbError { msg } => return api_err(500u16, msg) }
+    match updated { .Some(row) => api_ok(media_to_json(row)), .None => api_err(404u16, "Media not found") }
+}
+
+

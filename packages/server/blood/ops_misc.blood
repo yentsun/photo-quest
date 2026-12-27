@@ -1,0 +1,354 @@
+namespace photo_quest_server
+
+pub fn list_tags_json(db: u64) -> ApiResult needs { Sqlite } {
+    let sql = "WITH expanded AS (SELECT m.id, je.value AS tag, m.updated_at, m.thumbnail_time, ROW_NUMBER() OVER (PARTITION BY je.value ORDER BY m.updated_at DESC, m.id DESC) AS rn FROM media m, json_each(m.tags) je WHERE m.hidden = 0) SELECT tag, COUNT(*) AS count, MAX(CASE WHEN rn = 1 THEN id END) AS previewMediaId, MAX(CASE WHEN rn = 1 THEN thumbnail_time END) AS previewThumbnailTime FROM expanded GROUP BY tag ORDER BY count DESC, tag ASC"
+    let rows = query_rows(db, sql, []) catch { DbError { msg } => return api_err(500u16, msg) }
+    let b = std.bytes.Bytes.new()
+    b.push_byte('[')
+    let first = true
+    for r in rows {
+        if !first { b.push_byte(',') }
+        first = false
+        b.push_byte('{')
+        jq_key(mut b, "tag")
+        jq_str(mut b, r.text(0))
+        b.push_byte(',')
+        jq_key(mut b, "count")
+        jq_int(mut b, r.int(1))
+        b.push_byte(',')
+        jq_key(mut b, "previewMediaId")
+        jq_opt_int(mut b, r.opt_int(2))
+        b.push_byte(',')
+        jq_key(mut b, "previewThumbnailTime")
+        jq_opt_real(mut b, r.opt_real(3))
+        b.push_byte('}')
+    }
+    b.push_byte(']')
+    api_ok(b.to_str() ?? "[]")
+}
+
+pub fn classify_media(m: Media) -> Option<str> needs { std.sys.Fs } {
+    let usable = match m.transcoded_path { .Some(p) => is_file(p), .None => false }
+    if !usable {
+        if !is_file(m.path) { return .Some("missing") }
+    }
+    if m.status == "error" { return .Some("error") }
+    .None
+}
+
+pub fn all_visible_media(db: u64) -> Vec<Media> needs { Sqlite } fails { DbError } {
+    let rows = query_rows(db, "SELECT $MEDIA_COLS FROM media WHERE hidden = 0", [])?
+    let out: Vec<Media> = []
+    for r in rows { out.push(read_media(r)) }
+    out
+}
+
+pub fn list_failed_json(db: u64, q: Vec<(str, str)>) -> ApiResult needs { Sqlite, std.sys.Fs } {
+    let count_only = q_get(q, "count") == .Some("1")
+    let refresh = q_get(q, "refresh") == .Some("1")
+    let limit_opt = q_int(q, "limit")
+    let offset_opt = q_int(q, "offset")
+    let all_rows = all_visible_media(db) catch { DbError { msg } => return api_err(500u16, msg) }
+    let failed: Vec<(Media, str)> = []
+    for i in 0..all_rows.len() {
+        let m = all_rows[i].clone()
+        match classify_media(m.clone()) {
+            .Some(reason) => failed.push((m.clone(), reason.clone())),
+            .None => (),
+        }
+    }
+    let group_keys: Vec<str> = []
+    let group_hashes: Vec<Option<str>> = []
+    let group_failed: Vec<Vec<(Media, str)>> = []
+    for fi in 0..failed.len() {
+        let m = failed[fi].0.clone()
+        let reason = failed[fi].1.clone()
+        let h = m.hash.clone()
+        let use_hash = false
+        let hs = ""
+        match h {
+            .Some(value) => {
+                if value.len() > 0 {
+                    let count = 0u64
+                    for row in all_rows {
+                        if row.hash == .Some(value.clone()) { count += 1 }
+                    }
+                    if count > 1 {
+                        use_hash = true
+                        hs = value.clone()
+                    }
+                }
+            },
+            .None => (),
+        }
+        if use_hash {
+            let key = "hash:$hs"
+            let found = false
+            for i in 0..group_keys.len() {
+                if group_keys[i] == key {
+                    group_failed[i].push((m.clone(), reason.clone()))
+                    found = true
+                    break
+                }
+            }
+            if !found {
+                group_keys.push(key)
+                group_hashes.push(Option.Some(hs.clone()))
+                let list: Vec<(Media, str)> = []
+                list.push((m.clone(), reason.clone()))
+                group_failed.push(list)
+            }
+        } else {
+            let id_str = ""
+            id_str.push_u64(m.id.to_u64())
+            let padded = ""
+            for _ in id_str.len()..12 { padded.push("0") }
+            padded.push(id_str)
+            group_keys.push("id:$padded")
+            group_hashes.push(Option.None)
+            let list: Vec<(Media, str)> = []
+            list.push((m.clone(), reason.clone()))
+            group_failed.push(list)
+        }
+    }
+    let failed_count = 0i64
+    for list in group_failed { failed_count += list.len().to_i64() }
+    let group_count = group_keys.len().to_i64()
+    if count_only {
+        let b = std.bytes.Bytes.new()
+        b.push_str("{\"groupCount\":")
+        jq_int(mut b, group_count)
+        b.push_str(",\"failedCount\":")
+        jq_int(mut b, failed_count)
+        b.push_str(",\"refreshing\":")
+        jq_bool(mut b, refresh)
+        b.push_byte('}')
+        return api_ok(b.to_str() ?? "{}")
+    }
+    let safe_limit = match limit_opt { .Some(n) => if n > 0 { std.num.min<i64>(n, 1000) } else { 25 }, .None => 25 }
+    let safe_offset = match offset_opt { .Some(n) => if n >= 0 { n } else { 0 }, .None => 0 }
+    let b = std.bytes.Bytes.new()
+    b.push_str("{\"groups\":[")
+    let first = true
+    let gi = 0u64
+    while gi < group_keys.len() {
+        if gi.to_i64() >= safe_offset && gi.to_i64() < safe_offset + safe_limit {
+            if !first { b.push_byte(',') }
+            first = false
+            let g = group_failed[gi].clone()
+            let failed_ids: Vec<i64> = []
+            for e in g { failed_ids.push(e.0.id) }
+            b.push_byte('{')
+            jq_key(mut b, "key")
+            jq_str(mut b, group_keys[gi])
+            b.push_byte(',')
+            jq_key(mut b, "hash")
+            jq_opt_str(mut b, group_hashes[gi].clone())
+            b.push_byte(',')
+            jq_key(mut b, "failedIds")
+            b.push_byte('[')
+            let f2 = true
+            for id in failed_ids.clone() {
+                if !f2 { b.push_byte(',') }
+                f2 = false
+                jq_int(mut b, id)
+            }
+            b.push_str("],")
+            jq_key(mut b, "failedCount")
+            jq_int(mut b, failed_ids.len().to_i64())
+            b.push_byte(',')
+            match group_hashes[gi].clone() {
+                .Some(hs) => {
+                    let items: Vec<(Media, Option<str>)> = []
+                    for row in all_rows {
+                        if row.hash == .Some(hs.clone()) {
+                            let health: Option<str> = Option.None
+                            for ei in 0..g.len() {
+                                if g[ei].0.id == row.id { health = Option.Some(g[ei].1.clone()) }
+                            }
+                            items.push((row.clone(), health))
+                        }
+                    }
+                    let sibling_count = items.len().to_i64() - failed_ids.len().to_i64()
+                    jq_key(mut b, "siblingCount")
+                    jq_int(mut b, sibling_count)
+                    b.push_byte(',')
+                    jq_key(mut b, "items")
+                    write_media_array_health(mut b, items)
+                },
+                .None => {
+                    jq_key(mut b, "siblingCount")
+                    jq_int(mut b, 0)
+                    b.push_byte(',')
+                    jq_key(mut b, "items")
+                    let items: Vec<(Media, Option<str>)> = [(g[0].0.clone(), Option.Some(g[0].1.clone()))]
+                    write_media_array_health(mut b, items)
+                },
+            }
+            b.push_byte('}')
+        }
+        gi += 1
+    }
+    b.push_str("],\"groupCount\":")
+    jq_int(mut b, group_count)
+    b.push_str(",\"failedCount\":")
+    jq_int(mut b, failed_count)
+    b.push_str(",\"refreshing\":")
+    jq_bool(mut b, refresh)
+    b.push_byte('}')
+    api_ok(b.to_str() ?? "{}")
+}
+
+pub fn repair_failed(db: u64, ids_opt: Option<Vec<i64>>, all: bool, force: bool) -> ApiResult needs { Sqlite, std.sys.Fs } {
+    let targets: Vec<Media> = []
+    if all {
+        let rows = all_visible_media(db) catch { DbError { msg } => return api_err(500u16, msg) }
+        for m in rows {
+            match classify_media(m.clone()) {
+                .Some(_) => targets.push(m.clone()),
+                .None => (),
+            }
+        }
+    } else {
+        let ids = ids_opt ?? Vec.new<i64>()
+        for id in ids {
+            match get_media_row(db, id) catch { DbError { .. } => .None } {
+                .Some(m) => targets.push(m),
+                .None => (),
+            }
+        }
+    }
+    let restored = 0i64
+    let requeued = 0i64
+    let unrepairable = 0i64
+    let results = std.bytes.Bytes.new()
+    results.push_byte('[')
+    let first = true
+    for row in targets {
+        if !first { results.push_byte(',') }
+        first = false
+        results.push_byte('{')
+        jq_key(mut results, "id")
+        jq_int(mut results, row.id)
+        results.push_byte(',')
+        jq_key(mut results, "outcome")
+        if force && row.media_type == "video" {
+            if !is_file(row.path) {
+                unrepairable += 1
+                jq_str(mut results, "unrepairable")
+                results.push_byte(',')
+                jq_key(mut results, "reason")
+                jq_str(mut results, "no-original")
+            } else {
+                match row.transcoded_path {
+                    .Some(tp) => {
+                        if is_file(tp) && !referenced_by_transcoded(db, row.id, tp) { remove_file(tp) }
+                    },
+                    .None => (),
+                }
+                let p: Vec<SqlParam> = [SqlParam.Int(row.id)]
+                let _ = exec_params(db, "UPDATE media SET status = 'pending', transcoded_path = NULL, updated_at = datetime('now') WHERE id = ?", p.view_of()) catch { DbError { .. } => 0 }
+                queue_transcode_job(db, row.id)
+                requeued += 1
+                jq_str(mut results, "requeued")
+                results.push_byte(',')
+                jq_key(mut results, "reason")
+                jq_str(mut results, "forced")
+            }
+        } else {
+            let has_transcoded = match row.transcoded_path { .Some(tp) => is_file(tp), .None => false }
+            if has_transcoded {
+                let p: Vec<SqlParam> = [SqlParam.Int(row.id)]
+                let _ = exec_params(db, "UPDATE media SET status = 'ready', updated_at = datetime('now') WHERE id = ?", p.view_of()) catch { DbError { .. } => 0 }
+                restored += 1
+                jq_str(mut results, "restored")
+                results.push_byte(',')
+                jq_key(mut results, "reason")
+                jq_str(mut results, "transcoded")
+            } else if is_file(row.path) {
+                let p: Vec<SqlParam> = [SqlParam.Int(row.id)]
+                if row.media_type == "image" {
+                    let _ = exec_params(db, "UPDATE media SET status = 'ready', updated_at = datetime('now') WHERE id = ?", p.view_of()) catch { DbError { .. } => 0 }
+                    restored += 1
+                    jq_str(mut results, "restored")
+                    results.push_byte(',')
+                    jq_key(mut results, "reason")
+                    jq_str(mut results, "original")
+                } else {
+                    let _ = exec_params(db, "UPDATE media SET status = 'pending', updated_at = datetime('now') WHERE id = ?", p.view_of()) catch { DbError { .. } => 0 }
+                    queue_transcode_job(db, row.id)
+                    requeued += 1
+                    jq_str(mut results, "requeued")
+                }
+            } else {
+                unrepairable += 1
+                jq_str(mut results, "unrepairable")
+            }
+        }
+        results.push_byte('}')
+    }
+    results.push_byte(']')
+    let b = std.bytes.Bytes.new()
+    b.push_str("{\"repaired\":")
+    jq_int(mut b, restored + requeued)
+    b.push_str(",\"restored\":")
+    jq_int(mut b, restored)
+    b.push_str(",\"requeued\":")
+    jq_int(mut b, requeued)
+    b.push_str(",\"unrepairable\":")
+    jq_int(mut b, unrepairable)
+    b.push_str(",\"results\":")
+    jq_raw(mut b, results.to_str() ?? "[]")
+    b.push_byte('}')
+    api_ok(b.to_str() ?? "{}")
+}
+
+pub fn referenced_by_transcoded(db: u64, id: i64, tp: str) -> bool needs { Sqlite } {
+    let p: Vec<SqlParam> = [SqlParam.Int(id), SqlParam.Text(tp.clone())]
+    let rows = query_rows(db, "SELECT id FROM media WHERE id != ? AND transcoded_path = ?", p.view_of()) catch { DbError { .. } => return true }
+    rows.len() > 0
+}
+
+pub fn queue_transcode_job(db: u64, media_id: i64) needs { Sqlite } {
+    let active = query_rows(db, "SELECT id FROM jobs WHERE media_id = ? AND type = 'transcode' AND status IN ('pending', 'running', 'paused') LIMIT 1", [SqlParam.Int(media_id)]) catch { DbError { .. } => return }
+    if active.len() > 0 { return }
+    let p: Vec<SqlParam> = [SqlParam.Int(media_id)]
+    let _ = exec_params(db, "INSERT INTO jobs (media_id, type, status) VALUES (?, 'transcode', 'pending')", p.view_of()) catch { DbError { .. } => 0 }
+}
+
+pub fn library_json(db: u64, db_path: str) -> ApiResult needs { Sqlite } {
+    let rows = query_rows(db, "SELECT COUNT(*) AS n FROM media WHERE hidden = 0", []) catch { DbError { msg } => return api_err(500u16, msg) }
+    let items = if rows.len() > 0 { rows[0].int(0) } else { 0 }
+    let b = std.bytes.Bytes.new()
+    b.push_byte('{')
+    jq_key(mut b, "path")
+    jq_str(mut b, db_path)
+    b.push_byte(',')
+    jq_key(mut b, "name")
+    jq_str(mut b, path_basename(db_path))
+    b.push_byte(',')
+    jq_key(mut b, "dir")
+    jq_str(mut b, path_dirname(db_path))
+    b.push_byte(',')
+    jq_key(mut b, "items")
+    jq_int(mut b, items)
+    b.push_byte('}')
+    api_ok(b.to_str() ?? "{}")
+}
+
+pub fn network_json(port: u16) -> ApiResult needs { std.sys.Env } {
+    let name = std.sys.Env.var("COMPUTERNAME") ?? (std.sys.Env.var("HOSTNAME") ?? "photo-quest")
+    let b = std.bytes.Bytes.new()
+    b.push_byte('{')
+    jq_key(mut b, "name")
+    jq_str(mut b, name)
+    b.push_byte(',')
+    jq_key(mut b, "local")
+    jq_str(mut b, "http://localhost:${port}")
+    b.push_str(",\"network\":null,\"ip\":null,")
+    jq_key(mut b, "port")
+    jq_u64(mut b, port.to_u64())
+    b.push_str(",\"canonical\":null,\"alternatives\":[]}")
+    api_ok(b.to_str() ?? "{}")
+}
+

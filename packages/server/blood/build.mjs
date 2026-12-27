@@ -1,8 +1,5 @@
 /**
- * Build the Blood file-hashing helper into blood/bin/.
- *
- * The server spawns this executable and keeps it alive as a line-oriented
- * worker; see packages/server/src/fileHash.js.
+ * Build the Blood Photo Quest server into blood/bin/.
  */
 
 import { spawnSync } from 'node:child_process';
@@ -12,31 +9,40 @@ import { fileURLToPath } from 'node:url';
 import { bloodEnv, findBlood } from '../../shared/blood/blood-tool.mjs';
 
 const dir = path.dirname(fileURLToPath(import.meta.url));
-const binName = process.platform === 'win32' ? 'photo-quest-hash.exe' : 'photo-quest-hash';
+const binName = process.platform === 'win32' ? 'photo-quest-server.exe' : 'photo-quest-server';
 const outPath = path.join(dir, 'bin', binName);
-const entry = 'photo_quest_hash.main';
+const entry = 'photo_quest_server.main';
 
-const sources = fs.readdirSync(dir).filter((file) => file.endsWith('.blood'));
-const newestSource = Math.max(...sources.map((file) => fs.statSync(path.join(dir, file)).mtimeMs));
-
+const newestSource = Math.max(...collectBloodFiles(dir).map((file) => fs.statSync(file).mtimeMs));
 if (fs.existsSync(outPath) && fs.statSync(outPath).mtimeMs >= newestSource) {
   process.exit(0);
 }
 
 fs.mkdirSync(path.dirname(outPath), { recursive: true });
-console.log(`[hash] Building ${binName} with Blood...`);
-
+console.log(`[server] Building ${binName} with Blood...`);
 const result = spawnSync(findBlood(), ['build', entry, '-o', outPath], {
   cwd: dir,
   env: bloodEnv(),
   stdio: 'inherit',
 });
-
 if (result.error) {
-  console.error(`[hash] Failed to run Blood: ${result.error.message}`);
+  console.error(`[server] Failed to run Blood: ${result.error.message}`);
   process.exit(1);
 }
 if (result.status !== 0) {
-  console.error(`[hash] Blood build failed with exit code ${result.status}`);
+  console.error(`[server] Blood build failed with exit code ${result.status}`);
   process.exit(result.status ?? 1);
+}
+
+function collectBloodFiles(directory) {
+  const files = [];
+  for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+    if (entry.isDirectory()) {
+      if (['bin', '.blood', 'node_modules'].includes(entry.name)) continue;
+      files.push(...collectBloodFiles(path.join(directory, entry.name)));
+    } else if (entry.name.endsWith('.blood')) {
+      files.push(path.join(directory, entry.name));
+    }
+  }
+  return files;
 }

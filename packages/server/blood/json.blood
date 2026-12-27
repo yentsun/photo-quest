@@ -1,0 +1,177 @@
+namespace photo_quest_server
+
+/// Append a quoted JSON string.
+pub fn jq_str(mut b: std.bytes.Bytes, s: str) {
+    std.json.push_str(mut b, s)
+}
+
+/// Append a JSON object key (quoted, followed by ':').
+pub fn jq_key(mut b: std.bytes.Bytes, key: str) {
+    std.json.push_str(mut b, key)
+    b.push_byte(':')
+}
+
+pub fn jq_int(mut b: std.bytes.Bytes, n: i64) {
+    b.push_i64(n)
+}
+
+pub fn jq_u64(mut b: std.bytes.Bytes, n: u64) {
+    b.push_u64(n)
+}
+
+pub fn jq_f64(mut b: std.bytes.Bytes, n: f64) {
+    if n != n || n > 1.7976931348623157e308 || n < -1.7976931348623157e308 {
+        b.push_str("null")
+        return
+    }
+    let text = ""
+    std.text.push_f64_shortest(mut text, n)
+    b.push_str(text)
+}
+
+pub fn jq_bool(mut b: std.bytes.Bytes, v: bool) {
+    b.push_str(if v { "true" } else { "false" })
+}
+
+pub fn jq_null(mut b: std.bytes.Bytes) {
+    b.push_str("null")
+}
+
+pub fn jq_opt_str(mut b: std.bytes.Bytes, v: Option<str>) {
+    match v {
+        .Some(s) => jq_str(mut b, s),
+        .None => jq_null(mut b),
+    }
+}
+
+pub fn jq_opt_int(mut b: std.bytes.Bytes, v: Option<i64>) {
+    match v {
+        .Some(n) => jq_int(mut b, n),
+        .None => jq_null(mut b),
+    }
+}
+
+pub fn jq_opt_real(mut b: std.bytes.Bytes, v: Option<f64>) {
+    match v {
+        .Some(n) => jq_f64(mut b, n),
+        .None => jq_null(mut b),
+    }
+}
+
+/// Append a literal JSON value (already serialized).
+pub fn jq_raw(mut b: std.bytes.Bytes, raw: str) {
+    b.push_str(raw)
+}
+
+pub fn json_error(message: str) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_byte('{')
+    jq_key(mut b, "error")
+    jq_str(mut b, message)
+    b.push_byte('}')
+    b.to_str() ?? "{\"error\":\"error\"}"
+}
+
+/// Parse a request body into a JSON value, returning None on empty or invalid JSON.
+pub fn parse_json_body(bytes: [u8]) -> Option<std.json.Value> {
+    if bytes.len() == 0 { return .None }
+    let v = std.json.decode_value_bytes(bytes, 64) catch { std.json.Bad { .. } => return .None }
+    .Some(v)
+}
+
+pub fn val_field(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    match v {
+        std.json.Value.Object { keys, values } => {
+            for i in 0..keys.len() {
+                if keys[i] == key { return .Some(values[i].clone()) }
+            }
+            .None
+        },
+        _ => .None,
+    }
+}
+
+pub fn val_str(v: std.json.Value) -> Option<str> {
+    match v {
+        std.json.Value.Str { value } => .Some(value.clone()),
+        _ => .None,
+    }
+}
+
+pub fn val_bool(v: std.json.Value) -> Option<bool> {
+    match v {
+        std.json.Value.Bool { value } => .Some(value),
+        _ => .None,
+    }
+}
+
+pub fn val_i64(v: std.json.Value) -> Option<i64> {
+    match v {
+        std.json.Value.Number { value } => {
+            let parsed = std.num.parse_i64(value.text) catch {
+                std.Malformed { .. } => return .None,
+                std.Overflow { .. } => return .None,
+            }
+            .Some(parsed)
+        },
+        _ => .None,
+    }
+}
+
+pub fn val_f64(v: std.json.Value) -> Option<f64> {
+    match v {
+        std.json.Value.Number { value } => {
+            let parsed = std.num.parse_f64(value.text) catch {
+                std.Malformed { .. } => return .None,
+            }
+            .Some(parsed)
+        },
+        _ => .None,
+    }
+}
+
+pub fn val_list(v: std.json.Value) -> Option<Vec<std.json.Value>> {
+    match v {
+        std.json.Value.List { items } => {
+            let out = Vec.with_capacity<std.json.Value>(items.len())
+            for i in 0..items.len() {
+                out.push(items[i].clone())
+            }
+            .Some(out)
+        },
+        _ => .None,
+    }
+}
+
+pub fn val_is_null(v: std.json.Value) -> bool {
+    match v { std.json.Value.Null => true, _ => false }
+}
+
+pub fn body_str(body: Option<std.json.Value>, key: str) -> Option<str> {
+    match body {
+        .Some(v) => match val_field(v, key) { .Some(f) => val_str(f), .None => .None },
+        .None => .None,
+    }
+}
+
+pub fn body_int(body: Option<std.json.Value>, key: str) -> Option<i64> {
+    match body {
+        .Some(v) => match val_field(v, key) { .Some(f) => val_i64(f), .None => .None },
+        .None => .None,
+    }
+}
+
+pub fn body_bool(body: Option<std.json.Value>, key: str) -> bool {
+    match body {
+        .Some(v) => match val_field(v, key) { .Some(f) => val_bool(f) ?? false, .None => false },
+        .None => false,
+    }
+}
+
+pub fn body_list(body: Option<std.json.Value>, key: str) -> Option<Vec<std.json.Value>> {
+    match body {
+        .Some(v) => match val_field(v, key) { .Some(f) => val_list(f), .None => .None },
+        .None => .None,
+    }
+}
+

@@ -25,7 +25,7 @@ jobs:
       - name: Install Blood toolchain
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq clang lld
+          sudo apt-get install -y -qq clang lld libsqlite3-dev
           curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
           sh install.sh --version 0.0.24
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"

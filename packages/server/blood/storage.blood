@@ -1,0 +1,187 @@
+namespace photo_quest_server
+
+pub fn storage_json(db: u64, db_path: str) -> ApiResult needs { Sqlite, std.sys.Fs } {
+    let db_bytes = file_size(db_path)
+    let wal_bytes = file_size("${db_path}-wal")
+    let shm_bytes = file_size("${db_path}-shm")
+    let tp_rows = query_rows(db, "SELECT transcoded_path FROM media WHERE hidden = 0 AND transcoded_path IS NOT NULL", []) catch { DbError { msg } => return api_err(500u16, msg) }
+    let tbytes = 0u64
+    let tcount = 0u64
+    for r in tp_rows {
+        let p = r.opt_text(0)
+        match p {
+            .Some(path) => {
+                if is_file(path) {
+                    tbytes += file_size(path)
+                    tcount += 1
+                }
+            },
+            .None => (),
+        }
+    }
+    let orig = query_rows(db, "SELECT COUNT(*) AS count, COALESCE(SUM(size), 0) AS bytes, COALESCE(SUM(CASE WHEN type = 'image' THEN 1 ELSE 0 END), 0) AS images, COALESCE(SUM(CASE WHEN type = 'video' THEN 1 ELSE 0 END), 0) AS videos FROM media WHERE hidden = 0", []) catch { DbError { msg } => return api_err(500u16, msg) }
+    let b = std.bytes.Bytes.new()
+    b.push_byte('{')
+    jq_key(mut b, "db")
+    b.push_byte('{')
+    jq_key(mut b, "path")
+    jq_str(mut b, db_path)
+    b.push_byte(',')
+    jq_key(mut b, "dir")
+    jq_str(mut b, path_dirname(db_path))
+    b.push_byte(',')
+    jq_key(mut b, "bytes")
+    jq_u64(mut b, db_bytes)
+    b.push_byte(',')
+    jq_key(mut b, "walBytes")
+    jq_u64(mut b, wal_bytes)
+    b.push_byte(',')
+    jq_key(mut b, "shmBytes")
+    jq_u64(mut b, shm_bytes)
+    b.push_byte('}')
+    b.push_byte(',')
+    jq_key(mut b, "transcodes")
+    b.push_byte('{')
+    jq_key(mut b, "bytes")
+    jq_u64(mut b, tbytes)
+    b.push_byte(',')
+    jq_key(mut b, "count")
+    jq_u64(mut b, tcount)
+    b.push_byte('}')
+    b.push_byte(',')
+    jq_key(mut b, "originals")
+    b.push_byte('{')
+    if orig.len() > 0 {
+        let r = orig[0]
+        jq_key(mut b, "count")
+        jq_int(mut b, r.int(0))
+        b.push_byte(',')
+        jq_key(mut b, "bytes")
+        jq_int(mut b, r.int(1))
+        b.push_byte(',')
+        jq_key(mut b, "images")
+        jq_int(mut b, r.int(2))
+        b.push_byte(',')
+        jq_key(mut b, "videos")
+        jq_int(mut b, r.int(3))
+    } else {
+        b.push_str("\"count\":0,\"bytes\":0,\"images\":0,\"videos\":0")
+    }
+    b.push_byte('}')
+    b.push_str(",\"volumes\":[]}")
+    api_ok(b.to_str() ?? "{}")
+}
+
+pub fn csv_cell(v: Option<str>) -> str {
+    let text = match v { .Some(s) => s.clone(), .None => "" }
+    if text.contains(",") || text.contains("\"") || text.contains("\n") || text.contains("\r") {
+        let out = "\""
+        out.push(text.replace("\"", "\"\""))
+        out.push("\"")
+        return out
+    }
+    text
+}
+
+pub fn manifest_json(db: u64, format: str) -> ApiResult needs { Sqlite } {
+    let sql = "SELECT id, path, title, type, folder, size, likes, tags, status, hash, date_taken, transcoded_path FROM media WHERE hidden = 0 ORDER BY path"
+    let rows = query_rows(db, sql, []) catch { DbError { msg } => return api_err(500u16, msg) }
+    if format == "json" {
+        let b = std.bytes.Bytes.new()
+        b.push_str("{\"generated_at\":")
+        jq_str(mut b, "1970-01-01T00:00:00.000Z")
+        b.push_str(",\"count\":")
+        jq_int(mut b, rows.len().to_i64())
+        b.push_str(",\"items\":[")
+        let first = true
+        for r in rows {
+            if !first { b.push_byte(',') }
+            first = false
+            b.push_byte('{')
+            jq_key(mut b, "id")
+            jq_int(mut b, r.int(0))
+            b.push_byte(',')
+            jq_key(mut b, "path")
+            jq_str(mut b, r.text(1))
+            b.push_byte(',')
+            jq_key(mut b, "title")
+            jq_str(mut b, r.text(2))
+            b.push_byte(',')
+            jq_key(mut b, "type")
+            jq_str(mut b, r.text(3))
+            b.push_byte(',')
+            jq_key(mut b, "folder")
+            jq_opt_str(mut b, r.opt_text(4))
+            b.push_byte(',')
+            jq_key(mut b, "size")
+            jq_opt_int(mut b, r.opt_int(5))
+            b.push_byte(',')
+            jq_key(mut b, "likes")
+            jq_int(mut b, r.int(6))
+            b.push_byte(',')
+            jq_key(mut b, "tags")
+            let tags = parse_tags(r.text(7))
+            b.push_byte('[')
+            let f2 = true
+            for t in tags {
+                if !f2 { b.push_byte(',') }
+                f2 = false
+                jq_str(mut b, t)
+            }
+            b.push_byte(']')
+            b.push_byte(',')
+            jq_key(mut b, "status")
+            jq_str(mut b, r.text(8))
+            b.push_byte(',')
+            jq_key(mut b, "hash")
+            jq_opt_str(mut b, r.opt_text(9))
+            b.push_byte(',')
+            jq_key(mut b, "date_taken")
+            jq_opt_str(mut b, r.opt_text(10))
+            b.push_byte(',')
+            jq_key(mut b, "transcoded_path")
+            jq_opt_str(mut b, r.opt_text(11))
+            b.push_byte('}')
+        }
+        b.push_str("]}")
+        return api_result(200u16, b.to_str() ?? "{}")
+    }
+    let body = std.bytes.Bytes.new()
+    body.push_str("id,path,title,type,folder,size,likes,tags,status,hash,date_taken,transcoded_path\r\n")
+    for r in rows {
+        body.push_i64(r.int(0))
+        body.push_byte(',')
+        body.push_str(csv_cell(r.opt_text(1)))
+        body.push_byte(',')
+        body.push_str(csv_cell(r.opt_text(2)))
+        body.push_byte(',')
+        body.push_str(csv_cell(r.opt_text(3)))
+        body.push_byte(',')
+        body.push_str(csv_cell(r.opt_text(4)))
+        body.push_byte(',')
+        match r.opt_int(5) { .Some(n) => body.push_i64(n), .None => () }
+        body.push_byte(',')
+        body.push_i64(r.int(6))
+        body.push_byte(',')
+        let tags = parse_tags(r.text(7))
+        body.push_str(csv_cell(.Some(std.text.join(tags, "|"))))
+        body.push_byte(',')
+        body.push_str(csv_cell(r.opt_text(8)))
+        body.push_byte(',')
+        body.push_str(csv_cell(r.opt_text(9)))
+        body.push_byte(',')
+        body.push_str(csv_cell(r.opt_text(10)))
+        body.push_byte(',')
+        body.push_str(csv_cell(r.opt_text(11)))
+        body.push_str("\r\n")
+    }
+    api_result(200u16, body.to_str() ?? "")
+}
+
+pub fn write_db_snapshot(db: u64, dest: str) -> bool needs { Sqlite } {
+    let escaped = dest.replace("'", "''")
+    let sql = "VACUUM INTO '$escaped'"
+    exec_sql(db, sql) catch { DbError { .. } => return false }
+    true
+}
+
