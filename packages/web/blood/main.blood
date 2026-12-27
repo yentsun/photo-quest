@@ -1,2 +1,182 @@
 namespace photo_quest_web
-pub fn main() -> u8 { 0 }
+
+/// The browser shell builds `dist/` (static files, the wasm surface and the
+/// `pkg/ui.web` JS host) for the Blood server to serve.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    build_dist()
+}
+
+/// Package root for the web build: the parent of this `blood/` directory when
+/// invoked from inside it, or the current directory when run from `packages/web`.
+fn web_base() -> str needs { std.sys.Fs } {
+    let here = std.sys.Fs.exists("package.blood") catch {
+        std.sys.IoError { .. } => false,
+    }
+    if here { ".." } else { "." }
+}
+
+/// Directory holding `package.blood` for the web package.
+fn web_blood_dir(base: str) -> str {
+    if base == ".." { "." } else { "blood" }
+}
+
+/// Build `dist/`: copy `public/`, emit `index.html`, `manifest.webmanifest`,
+/// `sw.js` and `js/`, then compile `surface.wasm`.
+pub fn build_dist() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env } {
+    let base = web_base()
+    let dist = path_join(base, "dist")
+    std.sys.Fs.make_dir_all(dist) catch {
+        std.sys.IoError { .. } => return 1,
+    }
+    let public = path_join(base, "public")
+    let _ = copy_tree(public, dist)
+    write_text(path_join(dist, "index.html"), index_html())
+    write_text(path_join(dist, "manifest.webmanifest"), manifest_json())
+    write_text(path_join(dist, "sw.js"), service_worker())
+    let js_dir = path_join(dist, "js")
+    std.sys.Fs.make_dir_all(js_dir) catch {
+        std.sys.IoError { .. } => return 1,
+    }
+    if !copy_ui_web_js(js_dir, base) {
+        std.sys.Stdio.eprintln("photo-quest-web: could not find pkg/ui.web JS host in the Blood cache; run `blood pkg fetch` first")
+        return 1
+    }
+    write_text(path_join(dist, "host.js"), http_host_js())
+    let wasm = path_join(dist, "surface.wasm")
+    let blood = std.sys.Env.var("BLOOD_BIN") ?? if std.os.target() is .Windows { "blood.exe" } else { "blood" }
+    let cmd = std.sys.command(blood)
+    std.sys.arg(mut cmd, "build")
+    std.sys.arg(mut cmd, "photo_quest_web.main")
+    std.sys.arg(mut cmd, "--target")
+    std.sys.arg(mut cmd, "wasm32-unknown-unknown")
+    std.sys.arg(mut cmd, "--emit")
+    std.sys.arg(mut cmd, "cdylib")
+    std.sys.arg(mut cmd, "-o")
+    std.sys.arg(mut cmd, wasm)
+    std.sys.in_dir(mut cmd, web_blood_dir(base))
+    let out = std.sys.Process.run(cmd) catch {
+        std.sys.IoError { .. } => return 1,
+        std.sys.Nonzero { .. } => return 1,
+    }
+    let _ = out
+    0
+}
+
+fn copy_tree(from: str, to: str) -> bool needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(from) catch {
+        std.sys.IoError { .. } => return false,
+    }
+    for e in entries {
+        let src = path_join(from, e.name)
+        let dst = path_join(to, e.name)
+        match e.kind {
+            .Dir => {
+                std.sys.Fs.make_dir_all(dst) catch {
+                    std.sys.IoError { .. } => return false,
+                }
+                if !copy_tree(src, dst) { return false }
+            },
+            _ => {
+                let _ = std.sys.Fs.copy_file(src, dst) catch {
+                    std.sys.IoError { .. } => return false,
+                }
+            },
+        }
+    }
+    true
+}
+
+/// Copy the `pkg/ui.web` browser modules from the Blood package cache into
+/// `dist/js/`. The cache entry is keyed by the locked hash in
+/// `packages/package.lock` (`packages/web/blood` -> `../../package.lock`).
+fn copy_ui_web_js(js_dir: str, base: str) -> bool needs { std.sys.Fs, std.sys.Env } {
+    let hash = locked_ui_web_hash(base) ?? return false
+    let cache = pkg_cache_root() ?? return false
+    let src = photo_quest_shared.path_join(photo_quest_shared.path_join(cache, hash), "js")
+    let present = std.sys.Fs.exists(src) catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !present { return false }
+    copy_tree(src, js_dir)
+    true
+}
+
+fn pkg_cache_root() -> Option<str> needs { std.sys.Env } {
+    match std.sys.Env.var("BLOOD_PKG_CACHE") {
+        .Some(v) => {
+            if v.len() > 0 { return Option.Some(v) }
+        },
+        .None => (),
+    }
+    match std.sys.Env.var("LOCALAPPDATA") {
+        .Some(dir) => Option.Some(path_join(path_join(path_join(dir, "blood"), "cache"), "v1/pkgs")),
+        .None => match std.sys.Env.var("HOME") {
+            .Some(home) => Option.Some(path_join(path_join(path_join(home, ".cache"), "blood"), "v1/pkgs")),
+            .None => Option.None,
+        },
+    }
+}
+
+/// Read the `hash: "blake3:<hex>"` of the locked `ui.web` entry.
+fn locked_ui_web_hash(base: str) -> Option<str> needs { std.sys.Fs } {
+    let raw = read_first(path_join(base, "../package.lock"), path_join(base, "../../package.lock")) ?? return Option.None
+    let idx = raw.find("name: \"ui.web\"") ?? return Option.None
+    let rest = raw[idx..raw.len()]
+    let h = rest.find("hash: \"blake3:") ?? return Option.None
+    let start = idx + h + "hash: \"blake3:".len()
+    let tail = raw[start..raw.len()]
+    let end = tail.find("\"") ?? return Option.None
+    Option.Some(tail[0..end].clone())
+}
+
+fn read_first(a: str, b: str) -> Option<str> needs { std.sys.Fs } {
+    match read_optional(a) {
+        .Some(first) => if first.len() > 0 { Option.Some(first) } else { read_optional(b) },
+        .None => read_optional(b),
+    }
+}
+
+fn read_optional(path: str) -> Option<str> needs { std.sys.Fs } {
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => return Option.None,
+        std.Malformed { .. } => return Option.None,
+    }
+    if text.len() > 0 { Option.Some(text) } else { Option.None }
+}
+
+fn path_join(a: str, b: str) -> str {
+    photo_quest_shared.path_join(a, b)
+}
+
+fn write_text(path: str, text: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.write(path, std.bytes.of_str(text)) catch {
+        std.sys.IoError { .. } => return false,
+    }
+    true
+}
+
+/// Host page shell expected by `pkg/ui.web`'s `host.js`.
+pub fn index_html() -> str {
+    "<!DOCTYPE html>\n<html lang=\"en\">\n  <head>\n    <meta charset=\"utf-8\" />\n    <link rel=\"icon\" type=\"image/png\" href=\"/favicon.png\" />\n    <meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\" />\n    <meta name=\"theme-color\" content=\"#151517\" />\n    <meta name=\"color-scheme\" content=\"dark\" />\n    <meta name=\"description\" content=\"Photo Quest - Media Library\" />\n    <link rel=\"manifest\" href=\"/manifest.webmanifest\" />\n    <link rel=\"apple-touch-icon\" href=\"/logo192.png\" />\n    <title>Photo Quest</title>\n  </head>\n  <body>\n    <noscript>You need to enable JavaScript to run this app.</noscript>\n    <div id=\"root\">\n      <div id=\"surface\">\n        <canvas id=\"back\"></canvas>\n        <canvas id=\"labels\"></canvas>\n        <div id=\"access\"></div>\n      </div>\n    </div>\n    <script type=\"module\" src=\"/host.js\"></script>\n  </body>\n</html>\n"
+}
+
+/// PWA web manifest.
+pub fn manifest_json() -> str {
+    "{\n  \"short_name\": \"Photo Quest\",\n  \"name\": \"Photo Quest Media Library\",\n  \"start_url\": \"/\",\n  \"display\": \"standalone\",\n  \"theme_color\": \"#000000\",\n  \"background_color\": \"#111827\",\n  \"icons\": [\n    { \"src\": \"favicon.ico\", \"sizes\": \"64x64 32x32 24x24 16x16\", \"type\": \"image/x-icon\" },\n    { \"src\": \"logo192.png\", \"type\": \"image/png\", \"sizes\": \"192x192\" },\n    { \"src\": \"logo512.png\", \"type\": \"image/png\", \"sizes\": \"512x512\" },\n    { \"src\": \"logo512.png\", \"type\": \"image/png\", \"sizes\": \"512x512\", \"purpose\": \"maskable\" }\n  ]\n}\n"
+}
+
+/// Small offline service worker: shell assets from cache, viewed media from
+/// network-first cache fallback, API always network.
+pub fn service_worker() -> str {
+    "const CACHE = 'photo-quest-v1';\nconst SHELL = ['/', '/index.html', '/host.js', '/surface.wasm', '/manifest.webmanifest', '/favicon.png', '/logo192.png', '/logo512.png'];\nself.addEventListener('install', (e) => {\n  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));\n});\nself.addEventListener('activate', (e) => {\n  e.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim()));\n});\nself.addEventListener('fetch', (e) => {\n  const url = new URL(e.request.url);\n  if (e.request.method !== 'GET' || url.origin !== self.location.origin) return;\n  if (url.pathname.startsWith('/js/')) {\n    e.respondWith(caches.match(e.request).then((r) => r || fetch(e.request).then((res) => { caches.open(CACHE).then((c) => c.put(e.request, res.clone())); return res; })));\n    return;\n  }\n  if (url.pathname === '/' || url.pathname === '/index.html') {\n    e.respondWith(caches.match('/index.html').then((r) => r || fetch(e.request)));\n    return;\n  }\n  if (url.pathname.startsWith('/image/') || url.pathname.startsWith('/stream/')) {\n    e.respondWith(caches.open(CACHE).then((c) => c.match(e.request).then((hit) => hit || fetch(e.request).then((res) => { if (res.ok) c.put(e.request, res.clone()); return res; }))));\n    return;\n  }\n  if (url.pathname.startsWith('/media') === false && url.pathname.startsWith('/folders') === false) {\n    e.respondWith(caches.match('/index.html').then((r) => r || fetch(e.request)));\n  }\n});\n"
+}
+
+/// Browser entry: starts the `pkg/ui.web` host against `surface.wasm`.
+pub fn http_host_js() -> str {
+    "import { start } from './js/host.js';\n\nif ('serviceWorker' in navigator) {\n  navigator.serviceWorker.register('/sw.js').catch(() => {});\n}\n\nstart().catch((err) => {\n  console.error('Photo Quest UI failed to start', err);\n  const el = document.getElementById('error');\n  if (el) { el.hidden = false; el.textContent = err?.message ?? String(err); }\n});\n"
+}
+
+
+
+
+

@@ -1,0 +1,146 @@
+namespace photo_quest_capacitor
+
+// Native-project patching for the generated Capacitor projects. `cap add`
+// regenerates `android/` and `ios/`, so these edits are applied idempotently
+// after `cap sync`.
+
+/// Whether an Android manifest already grants the CAMERA permission.
+pub fn manifest_has_camera(manifest: str) -> bool {
+    manifest.contains("android.permission.CAMERA")
+}
+
+/// Insert the CAMERA permission before `</manifest>` when missing.
+pub fn add_camera_permission(manifest: str) -> Option<str> {
+    if manifest_has_camera(manifest) { return .Some(manifest.clone()) }
+    let at = manifest.find("</manifest>") ?? return .None
+    let out = manifest[0..at].clone()
+    out.push("    <!-- Camera access for scanning the desktop server QR code -->\n")
+    out.push(camera_permission_line())
+    out.push("\n")
+    out.push(manifest[at..manifest.len()])
+    .Some(out)
+}
+
+/// Build the Android share-target intent filters, indented for the element
+/// that receives them.
+pub fn share_intent_filters(indent: str) -> str {
+    let inner = "${indent}    "
+    let lines = Vec.new<str>()
+    for line in [
+        "${indent}<intent-filter>",
+        "${inner}<action android:name=\"android.intent.action.SEND\" />",
+        "${inner}<category android:name=\"android.intent.category.DEFAULT\" />",
+        "${inner}<data android:mimeType=\"image/*\" />",
+        "${inner}<data android:mimeType=\"video/*\" />",
+        "${inner}<data android:mimeType=\"text/plain\" />",
+        "${indent}</intent-filter>",
+        "${indent}<intent-filter>",
+        "${inner}<action android:name=\"android.intent.action.SEND_MULTIPLE\" />",
+        "${inner}<category android:name=\"android.intent.category.DEFAULT\" />",
+        "${inner}<data android:mimeType=\"image/*\" />",
+        "${inner}<data android:mimeType=\"video/*\" />",
+        "${indent}</intent-filter>",
+    ] { lines.push(line.clone()) }
+    std.text.join(lines, "\n")
+}
+
+/// Insert share-target intent filters before the first `</activity>` closing
+/// tag when the manifest does not already declare `ACTION_SEND`.
+pub fn add_share_target(manifest: str) -> Option<str> {
+    if manifest.contains("android.intent.action.SEND") { return .Some(manifest.clone()) }
+    let at = manifest.find("</activity>") ?? return .None
+    let line_start = line_start_before(manifest, at)
+    let indent = leading_whitespace(manifest[line_start..at])
+    let filters = share_intent_filters("${indent}    ")
+    let out = manifest[0..line_start].clone()
+    out.push(filters)
+    out.push("\n")
+    out.push(manifest[line_start..manifest.len()])
+    .Some(out)
+}
+
+/// Whether an iOS Info.plist already has `NSCameraUsageDescription`.
+pub fn plist_has_camera(plist: str) -> bool {
+    plist.contains("<key>NSCameraUsageDescription</key>")
+}
+
+/// Insert `NSCameraUsageDescription` into the top-level `<dict>` before its
+/// closing tag when missing.
+pub fn add_ios_camera(plist: str) -> Option<str> {
+    if plist_has_camera(plist) { return .Some(plist.clone()) }
+    let at = plist.find("</dict>") ?? return .None
+    let line_start = line_start_before(plist, at)
+    let indent = leading_whitespace(plist[line_start..at])
+    let out = plist[0..line_start].clone()
+    out.push("${indent}\t<key>NSCameraUsageDescription</key>\n")
+    out.push("${indent}\t<string>Scan the QR code shown in Photo Quest on your desktop.</string>\n")
+    out.push(plist[line_start..plist.len()])
+    .Some(out)
+}
+
+/// Whether `build.gradle` carries the expected version lines after patching.
+pub fn gradle_has_version(gradle: str, version_code: u32, version_name: str) -> bool {
+    gradle.contains("versionCode ${version_code}") && gradle.contains("versionName \"${version_name}\"")
+}
+
+/// Replace `versionCode <n>` and `versionName "<text>"` in `build.gradle`.
+pub fn patch_gradle_version(gradle: str, version_code: u32, version_name: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i = 0u64
+    let n = gradle.len()
+    while i < n {
+        if matches_at(gradle, i, "versionCode") {
+            out.push_str("versionCode ${version_code}")
+            i += "versionCode".len()
+            while i < n && is_digit(gradle.byte(i)) { i += 1 }
+            continue
+        }
+        if matches_at(gradle, i, "versionName") {
+            out.push_str("versionName \"${version_name}\"")
+            i += "versionName".len()
+            while i < n && (gradle.byte(i) == ' ' || gradle.byte(i) == '\t') { i += 1 }
+            if i < n && gradle.byte(i) == '"' {
+                i += 1
+                while i < n && gradle.byte(i) != '"' { i += 1 }
+                if i < n { i += 1 }
+            }
+            continue
+        }
+        out.push_byte(gradle.byte(i))
+        i += 1
+    }
+    out.to_str() ?? ""
+}
+
+priv fn matches_at(s: str, at: u64, needle: str) -> bool {
+    if at + needle.len() > s.len() { return false }
+    for k in 0..needle.len() {
+        if s.byte(at + k) != needle.byte(k) { return false }
+    }
+    true
+}
+
+priv fn is_digit(b: u8) -> bool {
+    b >= '0' && b <= '9'
+}
+
+/// Start offset of the line containing `at` (after the previous newline).
+priv fn line_start_before(s: str, at: u64) -> u64 {
+    let i = at
+    while i > 0 {
+        if s.byte(i - 1) == '\n' { return i }
+        i -= 1
+    }
+    0
+}
+
+/// Leading spaces/tabs at the start of `s`.
+priv fn leading_whitespace(s: str) -> str {
+    let i = 0u64
+    while i < s.len() && (s.byte(i) == ' ' || s.byte(i) == '\t') { i += 1 }
+    s[0..i].clone()
+}
+
+
+
+

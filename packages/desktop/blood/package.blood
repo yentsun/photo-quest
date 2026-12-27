@@ -1,6 +1,6 @@
 Package {
     name: "photo_quest_desktop"
-    version: "0.1.0"
+    version: "1.0.0"
     entry: "photo_quest_desktop.main"
     caps: [.Env, .Fs, .Process, .Net, .Clock, .Stdio]
     deps: [
@@ -13,3 +13,4 @@ Package {
         windows: Link { libs: ["shell32", "advapi32", "user32"] }
     }
 }
+

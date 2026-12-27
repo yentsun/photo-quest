@@ -1,6 +1,6 @@
 Package {
     name: "photo_quest_mcp"
-    version: "0.1.0"
+    version: "1.0.0"
     entry: "photo_quest_mcp.main"
     deps: [
         Dep { name: "mcp", source: .Blood }
@@ -9,3 +9,4 @@ Package {
         Dep { name: "photo_quest_shared", source: .Path { path: "../../shared/blood" }, caps: [.Env, .Fs] }
     ]
 }
+

@@ -1,6 +1,6 @@
 Package {
     name: "photo_quest_server"
-    version: "0.1.0"
+    version: "1.0.0"
     entry: "photo_quest_server.main"
     deps: [
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
@@ -14,4 +14,5 @@ Package {
         macos: Link { libs: ["sqlite3"] }
     }
 }
+
 

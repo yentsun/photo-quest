@@ -347,7 +347,7 @@ priv fn compare_reachable(a: ConnectCandidate, b: ConnectCandidate) -> std.Order
     if ra > rb { .Less } else if ra < rb { .Greater } else { .Equal }
 }
 
-/// Global UI state, modelled after the React reducer.
+/// Global UI state.
 pub struct AppState {
     pub server_url: str = ""
     pub connected: bool = false

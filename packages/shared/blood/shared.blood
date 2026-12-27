@@ -113,7 +113,7 @@ pub fn supported_extensions() -> Vec<str> {
     all
 }
 
-/// Client-side React Router paths.
+/// Client-side SPA paths.
 pub fn client_routes() -> Vec<(str, str)> {
     [
         ("root", "/"),
@@ -284,72 +284,6 @@ pub fn create_failed_snapshot_table() -> str {
     std.text.join(lines, "\n")
 }
 
-/// Escape a value for use inside a double-quoted JavaScript string.
-fn js_quote(value: str) -> str {
-    let escaped = value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")
-    "\"$escaped\""
-}
-
-/// Render a JS object literal from ordered key/value entries.
-fn js_object(entries: Vec<(str, str)>) -> str {
-    let lines = Vec.new<str>()
-    for entry in entries {
-        let key = js_quote(entry.0)
-        let value = js_quote(entry.1)
-        lines.push("  $key: $value,")
-    }
-    let body = std.text.join(lines, "\n")
-    "{\n$body\n}"
-}
-
-/// Render a JS array literal from string values.
-fn js_string_array(items: Vec<str>) -> str {
-    let quoted = Vec.new<str>()
-    for item in items {
-        quoted.push(js_quote(item))
-    }
-    let joined = std.text.join(quoted, ", ")
-    "[$joined]"
-}
-
-/// Render a schema export as a JS template literal.
-fn schema_export(name: str, sql: str) -> str {
-    "export const $name = `\n$sql\n`;"
-}
-
-/// Generate the ESM data module consumed by the current JavaScript packages.
-pub fn generate_data_js() -> str {
-    let sections = Vec.new<str>()
-    sections.push("export const actions = ${js_object(actions())};")
-    sections.push("export const words = ${js_object(words())};")
-    sections.push("export const toasterTimeout = $TOASTER_TIMEOUT;")
-    sections.push("export const slideshowInterval = $SLIDESHOW_INTERVAL;")
-    sections.push("export const HASH_VERSION = $HASH_VERSION;")
-    sections.push("export const MEDIA_STATUS = ${js_object(media_status())};")
-    sections.push("export const MEDIA_TYPE = ${js_object(media_type())};")
-    sections.push("export const SCAN_STATUS = ${js_object(scan_status())};")
-    sections.push("export const IMPORT_STATUS = ${js_object(import_status())};")
-    sections.push("export const JOB_STATUS = ${js_object(job_status())};")
-    sections.push("export const JOB_TYPE = ${js_object(job_type())};")
-    sections.push("export const VIDEO_EXTENSIONS = ${js_string_array(video_extensions())};")
-    sections.push("export const IMAGE_EXTENSIONS = ${js_string_array(image_extensions())};")
-    sections.push("export const SUPPORTED_EXTENSIONS = ${js_string_array(supported_extensions())};")
-    sections.push(schema_export("CREATE_MEDIA_TABLE", create_media_table()))
-    sections.push(schema_export("CREATE_JOBS_TABLE", create_jobs_table()))
-    sections.push(schema_export("CREATE_SCANS_TABLE", create_scans_table()))
-    sections.push(schema_export("CREATE_FOLDERS_TABLE", create_folders_table()))
-    sections.push(schema_export("CREATE_IMPORT_QUEUE_TABLE", create_import_queue_table()))
-    sections.push(schema_export("CREATE_FAILED_SNAPSHOT_TABLE", create_failed_snapshot_table()))
-    sections.push("export const clientRoutes = ${js_object(client_routes())};")
-    sections.push("export const apiRoutes = ${js_object(api_routes())};")
-
-    let body = std.text.join(sections, "\n")
-    let output = "/**\n * @file Generated from packages/shared/blood/shared.blood by blood/build.mjs.\n * Do not edit directly; run `node packages/shared/blood/build.mjs`.\n */\n\n"
-    output.push(body)
-    output.push("\n")
-    output
-}
-
 priv fn lookup(entries: Vec<(str, str)>, key: str) -> Option<str> {
     for entry in entries {
         if entry.0 == key {
@@ -357,21 +291,6 @@ priv fn lookup(entries: Vec<(str, str)>, key: str) -> Option<str> {
         }
     }
     .None
-}
-
-/// Write the generated ESM module to the path passed as the first argument.
-pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env } {
-    let args = std.os.args()
-    if args.len() < 1 {
-        return 1
-    }
-    let output = generate_data_js()
-    try {
-        std.sys.Fs.write(args[0], std.bytes.of_str(output))?
-        0
-    } catch {
-        std.sys.IoError { .. } => 1,
-    }
 }
 
 test "dictionary constants match canonical values" {
@@ -437,14 +356,5 @@ test "schema statements create every table" {
     assert create_failed_snapshot_table().contains("CHECK (id = 1)")
 }
 
-test "generated module exports every value" {
-    let js = generate_data_js()
-    assert js.contains("export const actions = {")
-    assert js.contains("export const MEDIA_STATUS = {")
-    assert js.contains("\"TRANSCODING\": \"transcoding\"")
-    assert js.contains("export const HASH_VERSION = 2;")
-    assert js.contains("export const SUPPORTED_EXTENSIONS = [\".mp4\"")
-    assert js.contains("export const CREATE_MEDIA_TABLE = `")
-    assert js.contains("export const clientRoutes = {")
-    assert js.contains("\"failedRepair\": \"/failed/repair\"")
-}
+
+

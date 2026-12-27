@@ -1,0 +1,186 @@
+namespace photo_quest_cli
+
+/// Workspace command line for Photo Quest. Run from the repository root:
+/// `photo-quest-cli <command>`. The tool shells out to the Blood compiler
+/// (`BLOOD_BIN` or `blood` on PATH), so no Node runtime is needed.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let args = std.os.args()
+    let cmd = if args.len() > 0 { args[0] } else { "help" }
+    match cmd {
+        "test" => run_tests(),
+        "build" => build_all(),
+        "start" => start_server(),
+        "dev:server" => start_server(),
+        "mcp" => start_mcp(),
+        "desktop" => start_desktop(),
+        "desktop:build" => build_desktop(),
+        "help" => print_help(),
+        _ => {
+            std.sys.Stdio.eprintln("photo-quest-cli: unknown command '${cmd}' (try `help`)")
+            1
+        },
+    }
+}
+
+fn inherit_opts() -> std.sys.SpawnOptions {
+    std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: false }
+}
+
+fn bstr(s: str) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_str(s)
+    b
+}
+
+fn blood_bin() -> str needs { std.sys.Env } {
+    match std.sys.Env.var("BLOOD_BIN") {
+        .Some(v) => {
+            if v.len() > 0 { return v }
+        },
+        .None => (),
+    }
+    if std.os.target() is .Windows { "blood.exe" } else { "blood" }
+}
+
+/// Run `blood` with the given arguments in `cwd` with inherited stdio.
+fn run_blood(cwd: str, args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Process } {
+    let argv = Vec.new<std.bytes.Bytes>()
+    argv.push(bstr(blood_bin()))
+    for a in args {
+        argv.push(bstr(a))
+    }
+    let cmd = std.sys.RawCommand.new(move argv)
+    if cwd.len() > 0 { std.sys.RawCommand.in_dir(mut cmd, cwd) }
+    let exit = std.sys.run_raw_inherit(cmd, inherit_opts()) catch {
+        std.sys.IoError { .. } => return 1,
+    }
+    match exit {
+        .Code { code } => code,
+        _ => 1,
+    }
+}
+
+fn members() -> Vec<str> {
+    ["shared", "worker", "server", "mcp", "web", "desktop", "capacitor"]
+}
+
+fn member_target(name: str) -> str {
+    "photo_quest_${name}"
+}
+
+/// Run the Blood tests of every workspace member.
+pub fn run_tests() -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    for name in members() {
+        let code = run_blood("packages", ["test", member_target(name)])
+        if code != 0 {
+            std.sys.Stdio.eprintln("photo-quest-cli: tests failed for ${name}")
+            return code
+        }
+    }
+    0
+}
+
+/// Build the web client (`packages/web/dist`) and the desktop resources.
+pub fn build_all() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    if !build_web() { return 1 }
+    build_desktop()
+}
+
+/// Build the web `dist/` folder with the `photo-quest-web` CLI.
+fn build_web() -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let code = run_blood("packages/web/blood", ["run", "photo_quest_web.main"])
+    if code != 0 { return false }
+    let ok = std.sys.Fs.exists("packages/web/dist/surface.wasm") catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !ok {
+        std.sys.Stdio.eprintln("photo-quest-cli: web build did not produce packages/web/dist/surface.wasm")
+        return false
+    }
+    true
+}
+
+/// Build the desktop executable, server and web client into
+/// `packages/desktop/resources`.
+pub fn build_desktop() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let resources = "packages/desktop/resources"
+    std.sys.Fs.make_dir_all(resources) catch {
+        std.sys.IoError { .. } => return 1,
+    }
+    let desktop_exe = if std.os.target() is .Windows { "photo-quest.exe" } else { "photo-quest" }
+    let server_exe = if std.os.target() is .Windows { "photo-quest-server.exe" } else { "photo-quest-server" }
+    let code = run_blood("packages/desktop/blood", ["build", "photo_quest_desktop.main", "-o", "${resources}/${desktop_exe}"])
+    if code != 0 { return code }
+    let code = run_blood("packages/server/blood", ["build", "photo_quest_server.main", "-o", "${resources}/${server_exe}"])
+    if code != 0 { return code }
+    if !build_web() { return 1 }
+    let revision = git_revision() ?? "unknown"
+    write_text("${resources}/revision.txt", "${revision}\n")
+    std.sys.Stdio.eprintln("photo-quest-cli: resources ready in ${resources} (${revision})")
+    0
+}
+
+fn git_revision() -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.command("git")
+    std.sys.arg(mut cmd, "rev-parse")
+    std.sys.arg(mut cmd, "--short")
+    std.sys.arg(mut cmd, "HEAD")
+    let out = std.sys.Process.run(cmd) catch {
+        std.sys.IoError { .. } => return Option.None,
+        std.sys.Nonzero { .. } => return Option.None,
+    }
+    match out.status {
+        .Code { code } => if code == 0 { Option.Some(std.text.trim(out.stdout)) } else { Option.None },
+        _ => Option.None,
+    }
+}
+
+fn write_text(path: str, text: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.write(path, std.bytes.of_str(text)) catch {
+        std.sys.IoError { .. } => return false,
+    }
+    true
+}
+
+fn start_server() -> u8 needs { std.sys.Env, std.sys.Process } {
+    let server_exe = if std.os.target() is .Windows { "photo-quest-server.exe" } else { "photo-quest-server" }
+    let code = run_blood("packages/server/blood", ["build", "photo_quest_server.main", "-o", "../bin/${server_exe}"])
+    if code != 0 { return code }
+    run_binary("packages/server", "../blood/bin/${server_exe}", [])
+}
+
+fn start_mcp() -> u8 needs { std.sys.Env, std.sys.Process } {
+    let mcp_exe = if std.os.target() is .Windows { "photo-quest-mcp.exe" } else { "photo-quest-mcp" }
+    let code = run_blood("packages/mcp/blood", ["build", "photo_quest_mcp.main", "-o", "bin/${mcp_exe}"])
+    if code != 0 { return code }
+    run_binary("packages/mcp", "blood/bin/${mcp_exe}", [])
+}
+
+fn start_desktop() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let code = build_desktop()
+    if code != 0 { return code }
+    let exe = if std.os.target() is .Windows { "photo-quest.exe" } else { "photo-quest" }
+    run_binary("packages/desktop", "resources/${exe}", [])
+}
+
+fn run_binary(cwd: str, program: str, args: Vec<str>) -> u8 needs { std.sys.Process } {
+    let argv = Vec.new<std.bytes.Bytes>()
+    argv.push(bstr(program))
+    for a in args { argv.push(bstr(a)) }
+    let cmd = std.sys.RawCommand.new(move argv)
+    if cwd.len() > 0 { std.sys.RawCommand.in_dir(mut cmd, cwd) }
+    let exit = std.sys.run_raw_inherit(cmd, inherit_opts()) catch {
+        std.sys.IoError { .. } => return 1,
+    }
+    match exit {
+        .Code { code } => code,
+        _ => 1,
+    }
+}
+
+fn print_help() -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out(std.bytes.of_str("Photo Quest workspace commands:\n  test            run Blood tests for every package\n  build           build web dist and desktop resources\n  start           build and start the server\n  dev:server      build and start the server\n  mcp             build and start the MCP stdio server\n  desktop         build resources and start the desktop app\n  desktop:build   build web, server and desktop resources\n")) catch {
+        std.sys.IoError { .. } => return 1,
+    }
+    0
+}
