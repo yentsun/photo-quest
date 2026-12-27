@@ -1,11 +1,20 @@
 /**
  * @file Dictionary barrel export.
  *
- * All string constants, enums, actions, and tokens used across the app.
- * Import from '@photo-quest/shared/dictionary' or '@photo-quest/shared'.
+ * Values are defined in blood/shared.blood and generated into
+ * generated/data.js.
  */
 
-export { actions } from './actions.js';
-export { words } from './words.js';
-export { MEDIA_STATUS, MEDIA_TYPE, SCAN_STATUS, IMPORT_STATUS, JOB_STATUS, JOB_TYPE } from './enums.js';
-export { VIDEO_EXTENSIONS, IMAGE_EXTENSIONS, SUPPORTED_EXTENSIONS } from './extensions.js';
+export {
+  actions,
+  words,
+  MEDIA_STATUS,
+  MEDIA_TYPE,
+  SCAN_STATUS,
+  IMPORT_STATUS,
+  JOB_STATUS,
+  JOB_TYPE,
+  VIDEO_EXTENSIONS,
+  IMAGE_EXTENSIONS,
+  SUPPORTED_EXTENSIONS,
+} from '../generated/data.js';

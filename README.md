@@ -157,7 +157,7 @@ pnpm test
 
 ```
 packages/
-  shared/    - Shared constants, schema, routes
+  shared/    - Shared constants, schema, routes (Blood source -> generated JS data)
   server/    - HTTP API server (kojo + node:sqlite) + scan worker thread
   web/       - React PWA (Vite)
   mcp/       - Model Context Protocol server (stdio, proxies the HTTP API)

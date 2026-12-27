@@ -33,7 +33,7 @@ This file provides guidance to coding agents when working with code in this repo
 Plex-like media library app. pnpm workspace monorepo.
 
 ### packages/shared
-Shared constants, SQLite schema definitions, route maps. No runtime dependencies. Imported by all other packages.
+Shared constants, SQLite schema definitions, and route maps. The canonical definitions live in `blood/shared.blood`; `blood/build.mjs` generates `generated/data.js`, which the JavaScript packages import via the existing wrappers until they are rewritten in Blood. No runtime dependencies.
 
 ### packages/web
 React 18 PWA built with Vite + Tailwind CSS. Uses React Router v6 for client routing. State management via React Context + `useReducer` in `globalContext.js`. Vite proxies `/media`, `/stream`, `/jobs`, `/scans` requests to the API server.

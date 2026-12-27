@@ -9,7 +9,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { bloodEnv, findBlood } from './blood-tool.mjs';
+import { bloodEnv, findBlood } from '../../shared/blood/blood-tool.mjs';
 
 const dir = path.dirname(fileURLToPath(import.meta.url));
 const binName = process.platform === 'win32' ? 'photo-quest-hash.exe' : 'photo-quest-hash';

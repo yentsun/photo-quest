@@ -31,6 +31,8 @@ packages/tauri/src-tauri/gen/schemas/
 packages/server/dist/
 packages/server/blood/bin/
 packages/server/blood/.blood/
+packages/shared/blood/bin/
+packages/shared/blood/.blood/
 
 # Built executables
 *.exe

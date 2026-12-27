@@ -4,6 +4,11 @@
   "private": true,
   "type": "module",
   "main": "index.js",
+  "scripts": {
+    "build": "node blood/build.mjs",
+    "test:blood": "node blood/test.mjs",
+    "test": "node blood/build.mjs --check && node blood/test.mjs && node --test test/*.test.js"
+  },
   "exports": {
     ".": "./index.js",
     "./constants": "./constants.js",

@@ -3,7 +3,7 @@
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { bloodEnv, findBlood } from './blood-tool.mjs';
+import { bloodEnv, findBlood } from '../../shared/blood/blood-tool.mjs';
 
 const dir = path.dirname(fileURLToPath(import.meta.url));
 const result = spawnSync(findBlood(), ['test'], {
