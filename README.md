@@ -163,7 +163,7 @@ packages/
   web/       - Blood web client (pkg/ui.web)
   mcp/       - Model Context Protocol server (stdio, proxies the HTTP API)
   desktop/   - Native Blood desktop app: tray + window + server supervisor
-  capacitor/ - Mobile wrapper (Android/iOS install path)
+  capacitor/ - Mobile wrapper (Android/iOS) with Blood release/share logic
 ```
 
 ## Supported formats
@@ -188,5 +188,6 @@ packages/
 ## License
 
 MIT
+
 
 

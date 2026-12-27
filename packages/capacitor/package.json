@@ -5,6 +5,8 @@
   "type": "module",
   "description": "Native iOS/Android wrapper for the Photo Quest web app, using Capacitor.",
   "scripts": {
+    "build": "node blood/build.mjs",
+    "test": "node blood/test.mjs",
     "sync": "pnpm --filter @photo-quest/web build && cap sync && node scripts/ensure-native-permissions.mjs",
     "copy": "pnpm --filter @photo-quest/web build && cap copy && node scripts/ensure-native-permissions.mjs",
     "assets": "capacitor-assets generate --android",

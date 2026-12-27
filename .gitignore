@@ -37,6 +37,8 @@ packages/web/blood/.blood/
 packages/desktop/blood/bin/
 packages/desktop/blood/.blood/
 packages/desktop/resources/
+packages/capacitor/blood/bin/
+packages/capacitor/blood/.blood/
 
 # Built executables
 *.exe
@@ -54,6 +56,7 @@ packages/capacitor/ios/
 # Android release signing material
 packages/capacitor/release.keystore
 packages/capacitor/keystore.properties
+
 
 
 

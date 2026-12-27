@@ -1,0 +1,57 @@
+namespace photo_quest_capacitor
+
+test "keystore properties parse required keys" {
+    let raw = "storeFile=release.keystore\nstorePassword=secret\nkeyAlias=photoquest\nkeyPassword=secret\n"
+    let props = parse_properties(raw) ?? assert false
+    assert props.store_file == "release.keystore"
+    assert props.store_password == "secret"
+    assert props.key_alias == "photoquest"
+    assert props.key_password == "secret"
+    assert parse_properties("# comment\nstoreFile=release.keystore\n") is .None
+}
+
+test "android version code derives from semver" {
+    assert android_version_code("1.0.0") == .Some(10000u32)
+    assert android_version_code("1.2.3-beta") == .Some(10203u32)
+    assert android_version_code("bad") is .None
+    assert android_version_code("1.100.0") is .None
+}
+
+test "release type and output paths" {
+    assert normalize_type("") == .Some("APK")
+    assert normalize_type("aab") == .Some("AAB")
+    assert normalize_type("exe") is .None
+    assert release_output_path("AAB").ends_with(".aab")
+    assert release_output_path("APK").ends_with(".apk")
+}
+
+test "manifest checks detect missing camera and share filters" {
+    let manifest = "<manifest><application><activity></activity></application></manifest>"
+    assert missing_camera_permission(manifest)
+    assert missing_share_target(manifest)
+    let patched = "<manifest><uses-permission android:name=\"android.permission.CAMERA\" /><activity><intent-filter><action android:name=\"android.intent.action.SEND\" /></intent-filter></activity></manifest>"
+    assert !missing_camera_permission(patched)
+    assert !missing_share_target(patched)
+    assert camera_permission_line().contains("CAMERA")
+    assert share_intent_filter("        ").contains("android.intent.action.SEND")
+}
+
+test "share queue parses items and removes by id" {
+    let raw = "[{\"id\":\"a\",\"kind\":\"file\",\"uri\":\"content://x\",\"name\":\"pic.jpg\"},{\"id\":\"b\",\"kind\":\"url\",\"uri\":\"https://x/y\",\"name\":\"y\"}]"
+    let q = parse_share_queue(raw)
+    assert q.items.len() == 2
+    assert q.items[0].kind == "file"
+    remove_share(mut q, "a")
+    assert q.items.len() == 1
+    assert q.items[0].id == "b"
+}
+
+test "share MIME and file extension support" {
+    assert is_supported_mime("image/png")
+    assert is_supported_mime("video/mp4")
+    assert is_supported_mime("text/plain")
+    assert !is_supported_mime("application/pdf")
+    assert is_supported_name("photo.JPG")
+    assert is_supported_name("clip.mkv")
+    assert !is_supported_name("notes.txt")
+}

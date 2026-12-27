@@ -32,11 +32,12 @@ jobs:
 
       - name: Fetch Blood package dependencies
         run: |
-          for dir in packages/shared packages/server packages/worker packages/mcp packages/web packages/desktop; do
+          for dir in packages/shared packages/server packages/worker packages/mcp packages/web packages/desktop packages/capacitor; do
             (cd "$dir" && blood pkg fetch)
           done
 
       - name: Run tests
         run: pnpm test
+
 
 

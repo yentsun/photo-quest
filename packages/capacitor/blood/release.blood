@@ -1,0 +1,98 @@
+namespace photo_quest_capacitor
+
+/// Signing settings read from `keystore.properties`.
+pub struct KeystoreProps {
+    pub store_file: str
+    pub store_password: str
+    pub key_alias: str
+    pub key_password: str,
+}
+
+/// Parse a Java properties file (blank lines, `#` comments, `key=value`).
+pub fn parse_properties(raw: str) -> Option<KeystoreProps> {
+    let file = ""
+    let store_pass = ""
+    let alias = ""
+    let key_pass = ""
+    for line in raw.lines() {
+        let trimmed = std.text.trim(line)
+        if trimmed.len() == 0 || trimmed.byte(0) == '#' { continue }
+        let at = trimmed.find("=") ?? continue
+        let key = std.text.trim(trimmed[0..at])
+        let value = std.text.trim(trimmed[at + 1..trimmed.len()])
+        if key == "storeFile" { file = value.clone() }
+        if key == "storePassword" { store_pass = value.clone() }
+        if key == "keyAlias" { alias = value.clone() }
+        if key == "keyPassword" { key_pass = value.clone() }
+    }
+    if file.len() == 0 || store_pass.len() == 0 || alias.len() == 0 || key_pass.len() == 0 {
+        return Option.None
+    }
+    Option.Some(KeystoreProps {
+        store_file: file,
+        store_password: store_pass,
+        key_alias: alias,
+        key_password: key_pass,
+    })
+}
+
+/// Read `keystore.properties`; missing or incomplete files report `None`.
+pub fn read_keystore(path: str) -> Option<KeystoreProps> needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read_text(path) catch { _ => return Option.None }
+    parse_properties(raw)
+}
+
+/// Android `versionCode` (MAJOR×10000 + MINOR×100 + PATCH) from a version string.
+pub fn android_version_code(version: str) -> Option<u32> {
+    let dash = version.find("-") ?? 999999
+    let core = if dash < version.len() { version[0..dash].clone() } else { version.clone() }
+    let parts = core.split(".")
+    if parts.len() != 3 { return Option.None }
+    let major = std.num.parse_u64(parts[0]) catch { _ => return Option.None }
+    let minor = std.num.parse_u64(parts[1]) catch { _ => return Option.None }
+    let patch = std.num.parse_u64(parts[2]) catch { _ => return Option.None }
+    if major > 4294 || minor >= 100 || patch >= 100 { return Option.None }
+    Option.Some((major * 10000u64 + minor * 100u64 + patch).to_u32())
+}
+
+/// Release output path relative to the Capacitor package.
+pub fn release_output_path(kind: str) -> str {
+    if kind == "AAB" {
+        "android/app/build/outputs/bundle/release/app-release-signed.aab"
+    } else {
+        "android/app/build/outputs/apk/release/app-release-signed.apk"
+    }
+}
+
+/// Keys `AndroidManifest.xml` expects for the QR camera and share target.
+pub fn camera_permission_line() -> str {
+    "    <uses-permission android:name=\"android.permission.CAMERA\" />"
+}
+
+/// Validate the release type argument (`APK` or `AAB`, default `APK`).
+pub fn normalize_type(raw: str) -> Option<str> {
+    let t = std.text.trim(raw)
+    if t.len() == 0 { return Option.Some("APK") }
+    let upper = ""
+    for c in t.chars() {
+        if c >= 'a' && c <= 'z' { std.text.push_scalar(mut upper, c - 32) } else { std.text.push_scalar(mut upper, c) }
+    }
+    if upper == "APK" || upper == "AAB" { Option.Some(upper) } else { Option.None }
+}
+
+/// Whether an Android manifest is missing the share target filters.
+pub fn missing_share_target(manifest: str) -> bool {
+    !manifest.contains("android.intent.action.SEND")
+}
+
+/// Whether an Android manifest is missing the camera permission.
+pub fn missing_camera_permission(manifest: str) -> bool {
+    !manifest.contains("android.permission.CAMERA")
+}
+
+/// The `LAUNCHER` activity block receives the share target filters inside it.
+pub fn share_intent_filter(indent: str) -> str {
+    "\n${indent}<intent-filter>\n${indent}    <action android:name=\"android.intent.action.SEND\" />\n${indent}    <category android:name=\"android.intent.category.DEFAULT\" />\n${indent}    <data android:mimeType=\"image/*\" />\n${indent}    <data android:mimeType=\"video/*\" />\n${indent}    <data android:mimeType=\"text/plain\" />\n${indent}</intent-filter>"
+}
+
+
