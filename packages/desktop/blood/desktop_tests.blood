@@ -1,0 +1,91 @@
+namespace photo_quest_desktop
+
+test "ports fall back to defaults and read config values" {
+    let defaults = parse_ports("{}")
+    assert defaults.server_port == 7837
+    assert defaults.web_port == 7838
+    let custom = parse_ports("{\"serverPort\":9000,\"webappPort\":9001}")
+    assert custom.server_port == 9000
+    assert custom.web_port == 9001
+    assert parse_ports("not json").server_port == 7837
+}
+
+test "window URL uses server port in packaged mode and web port in dev" {
+    let ports = Ports { server_port: 7837, web_port: 7838 }
+    assert window_url(ports, false) == "http://127.0.0.1:7837"
+    assert window_url(ports, true) == "http://127.0.0.1:7838"
+}
+
+test "launch plan maps bundled resources and library override" {
+    let paths = Paths {
+        root_dir: "C:/app",
+        resource_dir: "C:/app/resources",
+        app_data: "/data",
+        settings: "/data/settings.json",
+        log: "/data/logs/photo-quest.log",
+    }
+    let plan = launch_plan(paths.clone(), Settings { launch_at_login: false, library_path: Option.None })
+    assert plan.server_bin.contains("photo-quest-server")
+    assert plan.db_path.contains("photo-quest.db")
+    assert plan.config_path.contains("config.json")
+    let custom = launch_plan(paths, Settings { launch_at_login: true, library_path: Option.Some("D:/media/library.db") })
+    assert custom.db_path == "D:/media/library.db"
+    assert custom.settings_path == "/data/settings.json"
+}
+
+test "settings round-trip through memory fs" {
+    provide { std.sys.MemFs } {
+        let path = "/data/settings.json"
+        std.sys.Fs.create_dir("/data") catch { _ => () }
+        write_settings(path, Settings { launch_at_login: true, library_path: Option.Some("/lib.db") })
+        let s = read_settings(path)
+        assert s.launch_at_login
+        assert (s.library_path ?? "") == "/lib.db"
+        write_settings(path, Settings { launch_at_login: false, library_path: Option.None })
+        let s2 = read_settings(path)
+        assert !s2.launch_at_login
+        assert s2.library_path is .None
+    }
+}
+
+test "log lines include tag and message" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.create_dir("/data") catch { _ => () }
+        append_log("/data/app.log", "desktop", "started")
+        let text = std.sys.Fs.read_text("/data/app.log") ?? ""
+        assert text.contains("[desktop] started")
+    }
+}
+
+test "tray menu labels and autostart command" {
+    let labels = tray_labels()
+    assert labels.len() == 6
+    assert labels[0] == "Open Photo Quest"
+    assert labels[5] == "Quit"
+    assert autostart_command("C:/Photo Quest/photo-quest.exe") == "\"C:/Photo Quest/photo-quest.exe\" --minimized"
+    assert close_hides_to_tray(false)
+    assert !close_hides_to_tray(true)
+    assert tray_tooltip("1.0.0") == "Photo Quest v1.0.0"
+    assert about_text().contains("Photo Quest v1.0.0")
+    assert next_autostart(false)
+    assert !next_autostart(true)
+}
+
+test "server command uses the launch plan binary and directory" {
+    let plan = LaunchPlan {
+        server_bin: "C:/app/photo-quest-server.exe",
+        server_dir: "C:/app",
+        db_path: "C:/app/photo-quest.db",
+        settings_path: "/data/settings.json",
+        config_path: "C:/app/config.json",
+    }
+    let cmd = server_command(plan)
+    assert cmd.program == "C:/app/photo-quest-server.exe"
+}
+
+
+
+
+
+
+

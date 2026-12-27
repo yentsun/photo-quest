@@ -83,3 +83,4 @@ Stdio MCP server written in Blood (`blood/`, `pkg/mcp` + `pkg/mcp.stdio`), built
 - **media** — A media file (video or image) in the library. Has path, title, duration, resolution, codec, status, transcoded_path, size.
 - **job** — A processing task tied to a media record (probe or transcode). Has type, status, progress, error. Belongs to media via `media_id` (cascade delete).
 
+

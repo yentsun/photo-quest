@@ -1,0 +1,14 @@
+{
+  "name": "@photo-quest/desktop",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node blood/build.mjs",
+    "start": "node blood/build.mjs && node resources/photo-quest.exe",
+    "test": "node blood/test.mjs"
+  },
+  "dependencies": {
+    "@photo-quest/shared": "workspace:*"
+  }
+}

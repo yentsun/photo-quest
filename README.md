@@ -127,10 +127,9 @@ The protocol runs in the Blood server compiled from `packages/mcp/blood/`; `inde
 
 ## Desktop app (Windows)
 
-The tray app is built with Tauri (`pnpm desktop:build`) and opens the UI in its
-own WebView2 window. Install the NSIS installer from the latest GitHub release;
-if you have an older desktop **Photo Quest** installed, uninstall it first, then
-re-select the library in **Connections** if needed. See `packages/tauri/README.md`.
+The desktop app is a native Blood shell (`packages/desktop/blood`, `pnpm desktop:build`)
+with a tray menu, server supervisor, and native window. It launches the bundled
+`photo-quest-server` and stores settings/logs in `%APPDATA%\Photo Quest`.
 
 ## Updating
 
@@ -163,7 +162,7 @@ packages/
   server/    - HTTP API server (kojo + node:sqlite) + scan worker thread
   web/       - Blood web client (pkg/ui.web)
   mcp/       - Model Context Protocol server (stdio, proxies the HTTP API)
-  tauri/     - Optional desktop app: tray + native WebView2 window (spawns the server)
+  desktop/   - Native Blood desktop app: tray + window + server supervisor
   capacitor/ - Mobile wrapper (Android/iOS install path)
 ```
 
@@ -189,4 +188,5 @@ packages/
 ## License
 
 MIT
+
 

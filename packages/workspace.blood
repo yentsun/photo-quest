@@ -1,8 +1,9 @@
 Workspace {
-    members: ["shared/blood", "server/blood", "worker/blood", "mcp/blood", "web/blood"]
+    members: ["shared/blood", "server/blood", "worker/blood", "mcp/blood", "web/blood", "desktop/blood"]
     grants: [
         Grant { via: ["http", "schedule"], caps: [.Clock] }
         Grant { via: ["http", "tls"], caps: [.Fs] }
         Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
     ]
 }
+
