@@ -5,7 +5,7 @@
  * Output (packages/tauri/resources/):
  *   server/       — bundled server (multi-entry ESM + code splitting)
  *   web/dist/     — built web client
- *   bin/          — node.exe, ffmpeg.exe, ffprobe.exe
+ *   bin/          — node.exe, ffmpeg.exe, ffprobe.exe, photo-quest-hash.exe
  *   node_modules/ — native packages (sharp)
  *   config.json   — optional workspace config (defaults used when absent)
  *   revision.txt  — short git revision
@@ -16,7 +16,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
 import fs from 'node:fs'
-import { execSync } from 'node:child_process'
+import { execSync, execFileSync } from 'node:child_process'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const repoRoot = path.resolve(__dirname, '..', '..')
@@ -66,6 +66,14 @@ fs.copyFileSync(ffmpegBin, path.join(binDir, 'ffmpeg' + ffmpegExt))
 const ffprobeInstaller = requireFromServer('@ffprobe-installer/ffprobe')
 const ffprobeExt = path.extname(ffprobeInstaller.path)
 fs.copyFileSync(ffprobeInstaller.path, path.join(binDir, 'ffprobe' + ffprobeExt))
+
+// Blood file-hashing helper (packages/server/blood)
+execFileSync(process.execPath, [path.join(serverDir, 'blood', 'build.mjs')], {
+  cwd: repoRoot,
+  stdio: 'inherit',
+})
+const hashBinName = process.platform === 'win32' ? 'photo-quest-hash.exe' : 'photo-quest-hash'
+fs.copyFileSync(path.join(serverDir, 'blood', 'bin', hashBinName), path.join(binDir, hashBinName))
 
 // The server runs on a bundled Node runtime instead of Electron's built-in one.
 fs.copyFileSync(process.execPath, path.join(binDir, 'node.exe'))

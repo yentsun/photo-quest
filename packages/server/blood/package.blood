@@ -1,0 +1,5 @@
+Package {
+    name: "photo_quest_hash"
+    version: "0.1.0"
+    entry: "photo_quest_hash.main"
+}

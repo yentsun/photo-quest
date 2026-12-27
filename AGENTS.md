@@ -48,6 +48,7 @@ Kojo structure:
 - `ops/addHttpRoute.js` — Route registration op that compiles URLPattern and pushes to routes table.
 - `src/db.js` — SQLite database init (node:sqlite DatabaseSync, WAL mode)
 - `src/sse.js` — SSE client management and broadcast
+- `blood/` — Blood file-hashing helper built by the server scripts into `blood/bin/`; `src/fileHash.js` runs it as a persistent worker for scan, backfill and duplicate verification
 - `boot.js` — Entry point. Initialises kojo, db, loads ops/endpoints, starts HTTP server.
 
 ### packages/tauri

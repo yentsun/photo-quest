@@ -25,6 +25,7 @@ A self-hosted media library PWA for browsing, organizing, and enjoying your phot
 
 - Node.js 22+
 - pnpm 11+
+- Blood 0.0.24+ with Clang 16+ and lld (builds the file-hashing helper automatically when starting from source)
 - Chrome or Edge browser
 
 ## Installation

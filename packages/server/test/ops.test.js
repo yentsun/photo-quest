@@ -10,10 +10,9 @@ import test from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { Readable, PassThrough } from 'node:stream';
 import { DatabaseSync as Database } from 'node:sqlite';
 import { CREATE_MEDIA_TABLE, CREATE_JOBS_TABLE, CREATE_FOLDERS_TABLE, CREATE_FAILED_SNAPSHOT_TABLE, HASH_VERSION } from '@photo-quest/shared';
-import { computeFileHash } from '../src/fileHash.js';
+import { computeFileHash, hashBackend } from '../src/fileHash.js';
 
 /* Import the raw op functions. */
 import listMedia from '../ops/listMedia.js';
@@ -1105,11 +1104,7 @@ test('mergeDuplicates op', async (t) => {
     /* A stalled read must fail the merge closed: treating it as a missing file
        would delete a copy that was never byte-verified. */
     const timedOut = Object.assign(new Error('File read timed out'), { code: 'FILE_READ_TIMEOUT' });
-    t.mock.method(fs, 'createReadStream', () => {
-      const stream = new Readable({ read() {} });
-      process.nextTick(() => stream.destroy(timedOut));
-      return stream;
-    });
+    t.mock.method(hashBackend, 'hashFile', () => Promise.reject(timedOut));
 
     await t.assert.rejects(() => callOp(mergeDuplicates, ctx, { ids: [a, b] }), /File read timed out/);
     t.assert.ok(callOp(getMediaById, ctx, a));
@@ -1128,17 +1123,15 @@ test('mergeDuplicates op', async (t) => {
 
     /* Two clients merge the same pair, each keeping a different copy. Both may
        pass verification before either mutates, so the loser must be rejected
-       instead of deleting the other's master. The mocked streams release two at
-       a time, keeping both verifications in lockstep so they finish together. */
+       instead of deleting the other's master. The mocked hash backend resolves
+       two calls at a time, keeping both verifications in lockstep. */
     const waiting = [];
-    t.mock.method(fs, 'createReadStream', () => {
-      const stream = new PassThrough();
-      waiting.push(stream);
+    t.mock.method(hashBackend, 'hashFile', () => new Promise((resolve) => {
+      waiting.push(resolve);
       while (waiting.length >= 2) {
-        for (const pending of waiting.splice(0, 2)) pending.end('same');
+        for (const pending of waiting.splice(0, 2)) pending('same');
       }
-      return stream;
-    });
+    }));
 
     const settled = await Promise.allSettled([
       callOp(mergeDuplicates, ctx, { ids: [a, b], keepId: a }),

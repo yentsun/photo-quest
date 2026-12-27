@@ -1,0 +1,104 @@
+namespace photo_quest_hash
+
+/// Read size per chunk. A progress line is emitted after each chunk so the
+/// Node client can enforce its idle read timeout and abort a stalled file.
+const CHUNK_BYTES: u64 = 1_048_576
+
+/// Number of hex characters stored in `media.hash`.
+const HASH_HEX_LEN: u64 = 32
+
+@derive(std.Json)
+struct Request {
+    path: str
+}
+
+fn write_line(text: str) -> bool needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out(text)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+/// Hash one path with SHA-256, emitting "P" progress lines per chunk read and
+/// returning the first 32 hex characters of the digest.
+fn hash_path(path: str) -> str
+    needs { std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+
+    let hasher = std.crypto.Sha256.new()
+    let buf = std.bytes.Bytes.zeroed(CHUNK_BYTES)
+    loop {
+        buf.clear()
+        let n = std.sys.Fs.read_some(fd, mut buf)?
+        if n == 0 { break }
+        hasher.update(buf.view_of())
+        std.sys.Stdio.write_out("P\n")?
+    }
+
+    let digest = hasher.finish()
+    let out = ""
+    std.enc.push_hex(mut out, digest, HASH_HEX_LEN / 2)
+    out
+}
+
+/// One JSON request per stdin line: `{"path":"..."}`.
+/// Responses: `P` progress lines, then `H:<32-char hash>` or `E:<message>`.
+pub fn serve() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let reader = std.io.StdinLineReader.new(std.io.Options.default())
+    loop {
+        let maybe_line = reader.next_line() catch {
+            std.sys.IoError { .. } => return 1,
+            std.Malformed { .. } => return 1,
+            std.io.TooLong { .. } => return 1,
+        }
+        let line = match maybe_line {
+            .Some(line) => line,
+            .None => break,
+        }
+        let request = std.json.decode<Request>(line) catch {
+            std.json.Bad { .. } => {
+                if !write_line("E:bad request\n") { return 1 }
+                continue
+            },
+        }
+        let digest = hash_path(request.path) catch {
+            std.sys.IoError { .. } => {
+                if !write_line("E:failed to read file\n") { return 1 }
+                continue
+            },
+        }
+        let line_out = "H:$digest\n"
+        if !write_line(line_out) { return 1 }
+    }
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    serve()
+}
+
+test "hashes empty file" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.write_text("empty.bin", "")?
+        assert hash_path("empty.bin")? == "e3b0c44298fc1c149afbf4c8996fb924"
+    }
+}
+
+test "hashes known bytes" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.write_text("hello.txt", "hello")?
+        assert hash_path("hello.txt")? == "2cf24dba5fb0a30e26e83b2ac5b9e29e"
+    }
+}
+
+test "hashes across multiple read chunks" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        let data = Vec.filled(1_048_577, 97u8)
+        std.sys.Fs.write("large.bin", data)?
+        assert hash_path("large.bin")? == "4a3f0c0c213adea174f9a3d4c1317731"
+    }
+}

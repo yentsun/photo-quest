@@ -165,6 +165,7 @@ fn spawn_server(
             .env("SCAN_WORKER_PATH", server_dir.join("src").join("scanWorker.js"))
             .env("FFMPEG_BIN", bin_dir.join("ffmpeg.exe"))
             .env("FFPROBE_BIN", bin_dir.join("ffprobe.exe"))
+            .env("PHOTO_QUEST_HASH_BIN", bin_dir.join("photo-quest-hash.exe"))
             .env("DB_PATH", db_path)
             .env("SETTINGS_PATH", settings_path)
             .env("PHOTO_QUEST_CONFIG", resource_dir.join("config.json"));

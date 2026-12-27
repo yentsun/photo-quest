@@ -20,6 +20,7 @@ Quest web client.
 
 - Rust stable (`rustup`) with the MSVC toolchain
 - Node 22+ / pnpm 11+
+- Blood 0.0.24+ with Clang 16+ and lld (builds `photo-quest-hash.exe` bundled in `resources/bin/`)
 - For the installer: Tauri CLI downloads NSIS on first build
 
 ## Scripts
