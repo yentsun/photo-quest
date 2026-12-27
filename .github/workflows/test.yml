@@ -30,5 +30,11 @@ jobs:
           sh install.sh --version 0.0.24
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
+      - name: Fetch Blood package dependencies
+        run: |
+          for dir in packages/shared packages/server packages/worker; do
+            (cd "$dir" && blood pkg fetch)
+          done
+
       - name: Run tests
         run: pnpm test
