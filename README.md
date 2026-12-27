@@ -23,8 +23,7 @@ A self-hosted media library PWA for browsing, organizing, and enjoying your phot
 
 ## Requirements
 
-- Node.js 22+
-- pnpm 11+
+- Blood 0.0.24+ with Clang 16+ and lld
 - Chrome or Edge browser
 
 ## Installation
@@ -32,22 +31,21 @@ A self-hosted media library PWA for browsing, organizing, and enjoying your phot
 ```bash
 git clone https://github.com/yentsun/photo-quest.git
 cd photo-quest
-pnpm install
-pnpm build
+(cd packages/shared && blood pkg fetch)
+(cd packages/web/blood && blood run photo_quest_web.main)
 ```
 
 ## Running
 
 ```bash
-pnpm build   # build the web client (required once, and after updates)
-pnpm start   # serve the built app + API on a single port
+# Build the workspace CLI once from tools/blood (or use `blood run photo_quest_cli.main <cmd>`)
+blood build photo_quest_cli.main -o photo-quest-cli
+./photo-quest-cli build   # build the web client (required once, and after updates)
+./photo-quest-cli start   # serve the built app + API on a single port
 ```
 
 The server serves the built client and API on **http://localhost:7837**. The
 local network URL is shown in the app header.
-
-For development with hot reload (web on port 7838, proxying the API on 7837),
-use `pnpm dev` instead.
 
 ## Usage
 
@@ -91,20 +89,25 @@ assistant can browse, search, and organise it. The server proxies the running
 Photo Quest HTTP API, so it needs no direct database access and works against
 any instance on your network.
 
-Start Photo Quest, then register `packages/mcp/index.js` as a local stdio server
-in your MCP client. MCP clients do not discover servers from a repository, so
-this registration is required once per client or project.
+Start Photo Quest, then register the compiled Blood MCP server as a local stdio
+server in your MCP client. Build it once:
+
+```bash
+(cd packages/mcp/blood && blood build photo_quest_mcp.main -o photo-quest-mcp)
+```
 
 The configuration shape depends on the client; the values it needs are:
 
 ```text
 server:       photo-quest
 transport:    stdio
-command:      node <photo-quest>/packages/mcp/index.js
+command:      <photo-quest>/packages/mcp/blood/photo-quest-mcp
 environment:  PHOTO_QUEST_URL=<photo-quest-url>   # optional
 ```
 
 `PHOTO_QUEST_URL` defaults to the `serverPort` from `config.json` (`http://localhost:7837` unless changed).
+
+The protocol runs in the Blood server compiled from `packages/mcp/blood/`.
 
 | Tool | Purpose |
 |------|---------|
@@ -124,44 +127,43 @@ environment:  PHOTO_QUEST_URL=<photo-quest-url>   # optional
 
 ## Desktop app (Windows)
 
-The tray app is built with Tauri (`pnpm desktop:build`) and opens the UI in its
-own WebView2 window. Install the NSIS installer from the latest GitHub release;
-if you have an older desktop **Photo Quest** installed, uninstall it first, then
-re-select the library in **Connections** if needed. See `packages/tauri/README.md`.
+The desktop app is a native Blood shell (`packages/desktop/blood`, `./photo-quest-cli desktop:build`)
+with a tray menu, server supervisor, and native window. It launches the bundled
+`photo-quest-server` and stores settings/logs in `%APPDATA%\Photo Quest`.
 
 ## Updating
 
 ```bash
 git pull
-pnpm install
-pnpm build
+(cd tools/blood && blood run photo_quest_cli.main build)
 ```
 
-Then restart with `pnpm start`. Your database and media library are preserved.
+Then restart with `./photo-quest-cli start`. Your database and media library are preserved.
 
 ## Development
 
 ```bash
-# Install dependencies, then start web + server with hot reload
-pnpm dev:fresh
+# Run every package's Blood tests
+blood build photo_quest_cli.main -o photo-quest-cli
+./photo-quest-cli test
 
-# Or, if dependencies are already installed
-pnpm dev
-
-# Run server and MCP tests
-pnpm test
+# Or run one package
+(cd packages && blood test photo_quest_server)
 ```
 
 ### Project structure
 
 ```
 packages/
-  shared/    - Shared constants, schema, routes
-  server/    - HTTP API server (kojo + node:sqlite) + scan worker thread
-  web/       - React PWA (Vite)
+  shared/    - Shared constants, schema, routes (Blood)
+  server/    - HTTP API server (Blood + winsqlite3/sqlite3)
+  worker/    - Media probe/transcode worker (Blood)
+  web/       - Blood web client (pkg/ui.web wasm + browser host)
   mcp/       - Model Context Protocol server (stdio, proxies the HTTP API)
-  tauri/     - Optional desktop app: tray + native WebView2 window (spawns the server)
-  capacitor/ - Mobile wrapper (Android/iOS install path)
+  desktop/   - Native Blood desktop app: tray + window + server supervisor
+  capacitor/ - Mobile wrapper (Android/iOS) with Blood release/share logic
+tools/
+  blood/     - Workspace command line (test/build/start/mcp/desktop)
 ```
 
 ## Supported formats
@@ -181,8 +183,11 @@ packages/
   netsh advfirewall firewall add rule name="Photo Quest Server" dir=in action=allow protocol=TCP localport=7837
   netsh advfirewall firewall add rule name="Photo Quest Web (dev)" dir=in action=allow protocol=TCP localport=7838
   ```
-  (`7837` is needed in production; `7838` is only the Vite dev server.)
+  (`7837` is the server and web client; `7838` is the optional static dev host.)
 
 ## License
 
 MIT
+
+
+

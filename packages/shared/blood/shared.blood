@@ -1,0 +1,360 @@
+namespace photo_quest_shared
+
+/// UI timing shared by the web client.
+pub const TOASTER_TIMEOUT: u64 = 5000
+pub const SLIDESHOW_INTERVAL: u64 = 5000
+
+/// Algorithm version stamped on `media.hash_version`.
+pub const HASH_VERSION: u64 = 2
+
+/// Flux / useReducer action identifiers.
+pub fn actions() -> Vec<(str, str)> {
+    [
+        ("SETTINGS_LOADED", "SETTINGS_LOADED"),
+        ("SETTING_UPDATED", "SETTING_UPDATED"),
+        ("ERROR_DISMISSED", "ERROR_DISMISSED"),
+        ("TOAST_SHOWN", "TOAST_SHOWN"),
+        ("TOAST_PROGRESS", "TOAST_PROGRESS"),
+        ("TOAST_DISMISSED", "TOAST_DISMISSED"),
+        ("SLIDESHOW_START", "SLIDESHOW_START"),
+        ("SLIDESHOW_STOP", "SLIDESHOW_STOP"),
+        ("SLIDESHOW_NEXT", "SLIDESHOW_NEXT"),
+        ("SLIDESHOW_PREV", "SLIDESHOW_PREV"),
+    ]
+}
+
+/// Reusable dictionary tokens.
+pub fn words() -> Vec<(str, str)> {
+    [
+        ("token", "token"),
+    ]
+}
+
+/// Lifecycle states for a media record.
+pub fn media_status() -> Vec<(str, str)> {
+    [
+        ("PENDING", "pending"),
+        ("PROBING", "probing"),
+        ("PROBED", "probed"),
+        ("TRANSCODING", "transcoding"),
+        ("READY", "ready"),
+        ("ERROR", "error"),
+    ]
+}
+
+/// Video vs image media types.
+pub fn media_type() -> Vec<(str, str)> {
+    [
+        ("VIDEO", "video"),
+        ("IMAGE", "image"),
+    ]
+}
+
+/// Lifecycle states for a scan batch.
+pub fn scan_status() -> Vec<(str, str)> {
+    [
+        ("DISCOVERING", "discovering"),
+        ("IMPORTING", "importing"),
+        ("COMPLETED", "completed"),
+        ("CANCELLED", "cancelled"),
+        ("FAILED", "failed"),
+    ]
+}
+
+/// Lifecycle states for an import queue item.
+pub fn import_status() -> Vec<(str, str)> {
+    [
+        ("PENDING", "pending"),
+        ("COMPLETED", "completed"),
+        ("FAILED", "failed"),
+    ]
+}
+
+/// Background job types.
+pub fn job_type() -> Vec<(str, str)> {
+    [
+        ("TRANSCODE", "transcode"),
+    ]
+}
+
+/// Lifecycle states for a background job.
+pub fn job_status() -> Vec<(str, str)> {
+    [
+        ("PENDING", "pending"),
+        ("RUNNING", "running"),
+        ("PAUSED", "paused"),
+        ("COMPLETED", "completed"),
+        ("FAILED", "failed"),
+        ("CANCELLED", "cancelled"),
+    ]
+}
+
+/// Video file extensions supported by the scanner.
+pub fn video_extensions() -> Vec<str> {
+    [
+        ".mp4", ".mkv", ".avi", ".mov", ".wmv", ".flv", ".webm",
+        ".m4v", ".mpg", ".mpeg", ".3gp", ".ts",
+    ]
+}
+
+/// Image file extensions supported by the scanner.
+pub fn image_extensions() -> Vec<str> {
+    [
+        ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".heic", ".jfif",
+    ]
+}
+
+/// Every extension the scanner treats as media, videos first.
+pub fn supported_extensions() -> Vec<str> {
+    let all = video_extensions()
+    for ext in image_extensions() {
+        all.push(ext.clone())
+    }
+    all
+}
+
+/// Client-side SPA paths.
+pub fn client_routes() -> Vec<(str, str)> {
+    [
+        ("root", "/"),
+        ("login", "/login"),
+        ("dashboard", "/dashboard"),
+        ("timeline", "/timeline"),
+        ("liked", "/liked"),
+        ("folder", "/folder/:id"),
+        ("media", "/media/:id"),
+        ("tags", "/tags"),
+        ("tag", "/tags/:tag"),
+        ("transcodes", "/transcodes"),
+        ("duplicates", "/duplicates"),
+        ("failed", "/failed"),
+        ("connections", "/connections"),
+    ]
+}
+
+/// HTTP API paths consumed by the server router and clients.
+pub fn api_routes() -> Vec<(str, str)> {
+    [
+        ("media", "/media"),
+        ("mediaById", "/media/:id"),
+        ("mediaLike", "/media/:id/like"),
+        ("mediaLikesReset", "/media/:id/likes"),
+        ("mediaTags", "/media/:id/tags"),
+        ("mediaEffect", "/media/:id/effect"),
+        ("mediaThumbnail", "/media/:id/thumbnail"),
+        ("mediaDuplicates", "/media/:id/duplicates"),
+        ("mediaOpen", "/media/:id/open"),
+        ("mediaScan", "/media/scan"),
+        ("openFolder", "/open-folder"),
+        ("mediaAdd", "/media/add"),
+        ("mediaFindFolder", "/media/find-folder"),
+        ("folders", "/folders"),
+        ("folderById", "/folders/:id"),
+        ("mediaFolder", "/media/folder/:id"),
+        ("stream", "/stream/:id"),
+        ("image", "/image/:id"),
+        ("tags", "/tags"),
+        ("jobs", "/jobs"),
+        ("jobsPause", "/jobs/pause"),
+        ("jobsResume", "/jobs/resume"),
+        ("jobCancel", "/jobs/:id/cancel"),
+        ("jobRetry", "/jobs/:id/retry"),
+        ("jobEvents", "/jobs/events"),
+        ("network", "/network"),
+        ("libraryPick", "/library/pick"),
+        ("libraryConnect", "/library/connect"),
+        ("libraryStatus", "/library"),
+        ("storage", "/storage"),
+        ("storageBackup", "/storage/backup"),
+        ("storageManifest", "/storage/manifest"),
+        ("mediaUpload", "/media/upload"),
+        ("duplicates", "/duplicates"),
+        ("duplicatesMerge", "/duplicates/merge"),
+        ("duplicatesDelete", "/duplicates/delete"),
+        ("failed", "/failed"),
+        ("failedRepair", "/failed/repair"),
+    ]
+}
+
+/// SQL statement that creates the `media` table.
+pub fn create_media_table() -> str {
+    let lines: Vec<str> = [
+        "  CREATE TABLE IF NOT EXISTS media (",
+        "    id INTEGER PRIMARY KEY AUTOINCREMENT,",
+        "    path TEXT NOT NULL UNIQUE,",
+        "    title TEXT NOT NULL,",
+        "    type TEXT NOT NULL DEFAULT 'video',",
+        "    folder TEXT,",
+        "    duration REAL,",
+        "    width INTEGER,",
+        "    height INTEGER,",
+        "    codec TEXT,",
+        "    status TEXT NOT NULL DEFAULT 'pending',",
+        "    transcoded_path TEXT,",
+        "    size INTEGER,",
+        "    likes INTEGER NOT NULL DEFAULT 0,",
+        "    hidden INTEGER NOT NULL DEFAULT 0,",
+        "    hash TEXT,",
+        "    hash_version INTEGER,",
+        "    orientation INTEGER,",
+        "    camera TEXT,",
+        "    date_taken TEXT,",
+        "    thumbnail_time REAL,",
+        "    created_at TEXT NOT NULL DEFAULT (datetime('now')),",
+        "    updated_at TEXT NOT NULL DEFAULT (datetime('now'))",
+        "  )",
+    ]
+    std.text.join(lines, "\n")
+}
+
+/// SQL statement that creates the `jobs` table.
+pub fn create_jobs_table() -> str {
+    let lines: Vec<str> = [
+        "  CREATE TABLE IF NOT EXISTS jobs (",
+        "    id INTEGER PRIMARY KEY AUTOINCREMENT,",
+        "    media_id INTEGER NOT NULL,",
+        "    type TEXT NOT NULL,",
+        "    status TEXT NOT NULL DEFAULT 'pending',",
+        "    progress REAL DEFAULT 0,",
+        "    error TEXT,",
+        "    created_at TEXT NOT NULL DEFAULT (datetime('now')),",
+        "    updated_at TEXT NOT NULL DEFAULT (datetime('now')),",
+        "    FOREIGN KEY (media_id) REFERENCES media(id) ON DELETE CASCADE",
+        "  )",
+    ]
+    std.text.join(lines, "\n")
+}
+
+/// SQL statement that creates the `scans` table.
+pub fn create_scans_table() -> str {
+    let lines: Vec<str> = [
+        "  CREATE TABLE IF NOT EXISTS scans (",
+        "    id INTEGER PRIMARY KEY AUTOINCREMENT,",
+        "    dir_path TEXT NOT NULL,",
+        "    total INTEGER NOT NULL DEFAULT 0,",
+        "    processed INTEGER NOT NULL DEFAULT 0,",
+        "    status TEXT NOT NULL DEFAULT 'discovering',",
+        "    created_at TEXT NOT NULL DEFAULT (datetime('now'))",
+        "  )",
+    ]
+    std.text.join(lines, "\n")
+}
+
+/// SQL statement that creates the `folders` table.
+pub fn create_folders_table() -> str {
+    let lines: Vec<str> = [
+        "  CREATE TABLE IF NOT EXISTS folders (",
+        "    id INTEGER PRIMARY KEY AUTOINCREMENT,",
+        "    path TEXT NOT NULL UNIQUE,",
+        "    name TEXT,",
+        "    thumbnail_media_id INTEGER REFERENCES media(id) ON DELETE SET NULL,",
+        "    thumbnail_time REAL",
+        "  )",
+    ]
+    std.text.join(lines, "\n")
+}
+
+/// SQL statement that creates the `import_queue` table.
+pub fn create_import_queue_table() -> str {
+    let lines: Vec<str> = [
+        "  CREATE TABLE IF NOT EXISTS import_queue (",
+        "    id INTEGER PRIMARY KEY AUTOINCREMENT,",
+        "    scan_id INTEGER NOT NULL,",
+        "    path TEXT NOT NULL,",
+        "    status TEXT NOT NULL DEFAULT 'pending',",
+        "    error TEXT,",
+        "    created_at TEXT NOT NULL DEFAULT (datetime('now')),",
+        "    FOREIGN KEY (scan_id) REFERENCES scans(id) ON DELETE CASCADE",
+        "  )",
+    ]
+    std.text.join(lines, "\n")
+}
+
+/// SQL statement that creates the single-row `failed_snapshot` cache.
+pub fn create_failed_snapshot_table() -> str {
+    let lines: Vec<str> = [
+        "  CREATE TABLE IF NOT EXISTS failed_snapshot (",
+        "    id INTEGER PRIMARY KEY CHECK (id = 1),",
+        "    json TEXT NOT NULL,",
+        "    group_count INTEGER NOT NULL DEFAULT 0,",
+        "    failed_count INTEGER NOT NULL DEFAULT 0,",
+        "    computed_at INTEGER NOT NULL DEFAULT 0",
+        "  )",
+    ]
+    std.text.join(lines, "\n")
+}
+
+priv fn lookup(entries: Vec<(str, str)>, key: str) -> Option<str> {
+    for entry in entries {
+        if entry.0 == key {
+            return .Some(entry.1.clone())
+        }
+    }
+    .None
+}
+
+test "dictionary constants match canonical values" {
+    assert TOASTER_TIMEOUT == 5000
+    assert SLIDESHOW_INTERVAL == 5000
+    assert HASH_VERSION == 2
+    let all_actions = actions()
+    assert all_actions.len() == 10
+    assert (lookup(all_actions, "TOAST_SHOWN") ?? "") == "TOAST_SHOWN"
+    let tokens = words()
+    assert (lookup(tokens, "token") ?? "") == "token"
+}
+
+test "enum maps keep their stored string values" {
+    let statuses = media_status()
+    assert statuses.len() == 6
+    assert (lookup(statuses, "TRANSCODING") ?? "") == "transcoding"
+    let jobs = job_status()
+    assert jobs.len() == 6
+    assert (lookup(jobs, "CANCELLED") ?? "") == "cancelled"
+    assert (lookup(job_type(), "TRANSCODE") ?? "") == "transcode"
+    assert (lookup(scan_status(), "DISCOVERING") ?? "") == "discovering"
+    assert (lookup(import_status(), "FAILED") ?? "") == "failed"
+    assert (lookup(media_type(), "IMAGE") ?? "") == "image"
+}
+
+test "extensions include videos followed by images" {
+    let videos = video_extensions()
+    let images = image_extensions()
+    assert videos.len() == 12
+    assert images.len() == 8
+    assert videos[0] == ".mp4"
+    assert images[0] == ".jpg"
+    let supported = supported_extensions()
+    assert supported.len() == 20
+    assert supported[0] == ".mp4"
+    assert supported[12] == ".jpg"
+    assert supported[19] == ".jfif"
+}
+
+test "client and API route tables are complete" {
+    let clients = client_routes()
+    assert clients.len() == 13
+    assert (lookup(clients, "dashboard") ?? "") == "/dashboard"
+    assert (lookup(clients, "tag") ?? "") == "/tags/:tag"
+    let api = api_routes()
+    assert api.len() == 38
+    assert (lookup(api, "mediaScan") ?? "") == "/media/scan"
+    assert (lookup(api, "failedRepair") ?? "") == "/failed/repair"
+    assert (lookup(api, "jobEvents") ?? "") == "/jobs/events"
+    assert (lookup(api, "storageManifest") ?? "") == "/storage/manifest"
+}
+
+test "schema statements create every table" {
+    let media = create_media_table()
+    assert media.starts_with("  CREATE TABLE IF NOT EXISTS media (")
+    assert media.contains("hash_version INTEGER")
+    assert media.contains("thumbnail_time REAL")
+    assert create_jobs_table().contains("ON DELETE CASCADE")
+    assert create_scans_table().contains("dir_path TEXT NOT NULL")
+    assert create_folders_table().contains("thumbnail_media_id INTEGER REFERENCES media(id) ON DELETE SET NULL")
+    assert create_import_queue_table().contains("REFERENCES scans(id) ON DELETE CASCADE")
+    assert create_failed_snapshot_table().contains("CHECK (id = 1)")
+}
+
+
+

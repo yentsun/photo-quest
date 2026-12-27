@@ -1,0 +1,118 @@
+namespace photo_quest_desktop
+
+/// Paths the desktop shell uses for one run.
+pub struct Paths {
+    pub root_dir: str
+    pub resource_dir: str
+    pub app_data: str
+    pub settings: str
+    pub log: str,
+}
+
+/// Server launch choices resolved from the settings and config files.
+pub struct LaunchPlan {
+    pub server_bin: str
+    pub server_dir: str
+    pub db_path: str
+    pub settings_path: str
+    pub config_path: str,
+}
+
+/// Current Unix time in milliseconds.
+pub fn now_millis() -> u64 needs { std.sys.Clock } {
+    let t = std.time.wall_ns()
+    if t < 0 { return 0u64 }
+    t.to_u64() / 1_000_000u64
+}
+
+/// Append one tagged line to the desktop log.
+pub fn append_log(log_file: str, tag: str, message: str) needs { std.sys.Fs, std.sys.Clock } {
+    let existing = std.sys.Fs.read_text(log_file) catch { _ => "" }
+    let b = std.bytes.Bytes.new()
+    b.push_str(existing)
+    b.push_u64(now_millis())
+    b.push_str(" [")
+    b.push_str(tag)
+    b.push_str("] ")
+    b.push_str(message)
+    b.push_byte('\n')
+    let text = b.to_str() ?? ""
+    std.sys.write_text(log_file, text) catch { _ => () }
+}
+
+/// Build the server launch plan for the packaged layout (`resource_dir` holds
+/// `photo-quest-server`, `web/dist`, `config.json` and the default database).
+pub fn launch_plan(paths: Paths, setting: Settings) -> LaunchPlan {
+    let server_bin = photo_quest_shared.path_join(paths.resource_dir, if std.os.target() is .Windows { "photo-quest-server.exe" } else { "photo-quest-server" })
+    let db_path = match setting.library_path {
+        .Some(path) => path.clone(),
+        .None => photo_quest_shared.path_join(paths.resource_dir, "photo-quest.db"),
+    }
+    LaunchPlan {
+        server_bin,
+        server_dir: paths.resource_dir.clone(),
+        db_path,
+        settings_path: paths.settings.clone(),
+        config_path: photo_quest_shared.path_join(paths.resource_dir, "config.json"),
+    }
+}
+
+/// Command for the bundled Blood server.
+pub fn server_command(plan: LaunchPlan) -> std.sys.Command {
+    let cmd = std.sys.command(plan.server_bin.clone())
+    std.sys.in_dir(mut cmd, plan.server_dir.clone())
+    cmd
+}
+
+/// Start the server process, detached from the desktop window.
+pub fn spawn_server(plan: LaunchPlan) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = server_command(plan)
+    try { std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())? } catch { e => fail e }
+}
+
+/// Wait until `127.0.0.1:port` accepts a TCP connection, polling every 250 ms.
+pub fn wait_for_port(port: u16, attempts: u32) -> bool needs { std.sys.Net, std.sys.Clock } {
+    let addr = std.sys.SocketAddr.localhost(port)
+    let n = 0u32
+    while n < attempts {
+        let attempt = std.sys.Net.connect(addr, Option.Some(std.os.Timespec { sec: 0, nsec: 300_000_000 })) catch {
+            _ => {
+                n += 1
+                std.time.sleep(std.time.millis(250))
+                continue
+            },
+        }
+        std.sys.Net.close_quiet(move attempt)
+        return true
+    }
+    false
+}
+
+/// Stop the running server process and release its pipes.
+pub fn stop_server(move server: std.sys.IoChild) needs { std.sys.Process } {
+    server.abort()
+}
+
+/// Window URL: the server port in packaged mode, the web dev port in development.
+pub fn window_url(ports: Ports, dev: bool) -> str {
+    let port = if dev { ports.web_port } else { ports.server_port }
+    "http://127.0.0.1:${port}"
+}
+
+/// Whether this run should start minimized to the tray (`--minimized` flag).
+pub fn start_minimized() -> bool needs { std.sys.Env } {
+    for arg in std.os.args() {
+        if arg == "--minimized" { return true }
+    }
+    false
+}
+
+/// Whether the server port is answering.
+pub fn server_ready(port: u16) -> bool needs { std.sys.Net } {
+    let addr = std.sys.SocketAddr.localhost(port)
+    let fd = std.sys.Net.connect(addr, Option.Some(std.os.Timespec { sec: 0, nsec: 200_000_000 })) catch { _ => return false }
+    std.sys.Net.close_quiet(move fd)
+    true
+}
+
+

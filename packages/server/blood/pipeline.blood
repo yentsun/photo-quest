@@ -1,0 +1,506 @@
+namespace photo_quest_server
+
+priv const JOBS_TOPIC: str = "jobs"
+
+@derive(Copy)
+priv enum JobPhase {
+    Probing,
+    Transcoding,
+    Verifying,
+}
+
+priv struct ActiveJob {
+    job_id: i64,
+    media_id: i64,
+    media_path: str,
+    phase: JobPhase,
+    child: std.sys.IoChild,
+    out: std.bytes.Bytes,
+    err: std.bytes.Bytes,
+    tail: str,
+    duration: f64,
+    output_path: Option<str>,
+    last_progress: i64,
+}
+
+priv struct PendingJob {
+    job_id: i64,
+    media_id: i64,
+    media_path: str,
+    duration: f64,
+}
+
+pub fn publish_jobs_event(event_json: str) needs { http.SseHub } {
+    let _ = http.SseHub.publish(JOBS_TOPIC, http.SseFrame.data(event_json.clone()))
+}
+
+pub fn publish_transcode_queued(media_id: i64, job_id: i64) needs { http.SseHub } {
+    let b = std.bytes.Bytes.new()
+    b.push_str("{\"type\":\"transcode_queued\",\"mediaId\":")
+    jq_int(mut b, media_id)
+    b.push_str(",\"jobId\":")
+    jq_int(mut b, job_id)
+    b.push_byte('}')
+    publish_jobs_event(b.to_str() ?? "{}")
+}
+
+pub fn publish_transcode_paused() needs { http.SseHub } {
+    publish_jobs_event("{\"type\":\"transcode_paused\"}")
+}
+
+pub fn publish_transcode_resumed() needs { http.SseHub } {
+    publish_jobs_event("{\"type\":\"transcode_resumed\"}")
+}
+
+pub fn publish_transcode_cancelled(media_id: i64, job_id: i64) needs { http.SseHub } {
+    let b = std.bytes.Bytes.new()
+    b.push_str("{\"type\":\"transcode_cancelled\",\"mediaId\":")
+    jq_int(mut b, media_id)
+    b.push_str(",\"jobId\":")
+    jq_int(mut b, job_id)
+    b.push_byte('}')
+    publish_jobs_event(b.to_str() ?? "{}")
+}
+
+priv fn publish_transcode_progress(media_id: i64, job_id: i64, progress: i64, secs: f64) needs { http.SseHub } {
+    let b = std.bytes.Bytes.new()
+    b.push_str("{\"type\":\"transcode_progress\",\"mediaId\":")
+    jq_int(mut b, media_id)
+    b.push_str(",\"jobId\":")
+    jq_int(mut b, job_id)
+    b.push_str(",\"progress\":")
+    jq_int(mut b, progress)
+    b.push_str(",\"progressSecs\":")
+    jq_f64(mut b, secs)
+    b.push_byte('}')
+    publish_jobs_event(b.to_str() ?? "{}")
+}
+
+priv fn publish_transcode_complete(media_id: i64, job_id: i64) needs { http.SseHub } {
+    let b = std.bytes.Bytes.new()
+    b.push_str("{\"type\":\"transcode_complete\",\"mediaId\":")
+    jq_int(mut b, media_id)
+    b.push_str(",\"jobId\":")
+    jq_int(mut b, job_id)
+    b.push_byte('}')
+    publish_jobs_event(b.to_str() ?? "{}")
+}
+
+priv fn publish_transcode_failed(media_id: i64, job_id: i64, message: str) needs { http.SseHub } {
+    let b = std.bytes.Bytes.new()
+    b.push_str("{\"type\":\"transcode_failed\",\"mediaId\":")
+    jq_int(mut b, media_id)
+    b.push_str(",\"jobId\":")
+    jq_int(mut b, job_id)
+    b.push_str(",\"error\":")
+    jq_str(mut b, message)
+    b.push_byte('}')
+    publish_jobs_event(b.to_str() ?? "{}")
+}
+
+priv fn spawn_options() -> std.sys.SpawnOptions {
+    std.sys.SpawnOptions {
+        stdin: .Null,
+        stdout: .Capture,
+        stderr: .Capture,
+        own_group: false,
+        reset_sigpipe: false,
+    }
+}
+
+pub fn job_media_id(db: u64, job_id: i64) -> Option<i64> needs { Sqlite } {
+    let p: Vec<SqlParam> = [SqlParam.Int(job_id)]
+    let rows = query_rows(db, "SELECT media_id FROM jobs WHERE id = ?", p.view_of()) catch { DbError { .. } => return .None }
+    if rows.len() == 0 { return .None }
+    .Some(rows[0].int(0))
+}
+
+priv fn job_status(db: u64, job_id: i64) -> str needs { Sqlite } {
+    let p: Vec<SqlParam> = [SqlParam.Int(job_id)]
+    let rows = query_rows(db, "SELECT status FROM jobs WHERE id = ?", p.view_of()) catch { DbError { .. } => return "" }
+    if rows.len() == 0 { return "" }
+    rows[0].text(0)
+}
+
+priv fn job_is_running(db: u64, job_id: i64) -> bool needs { Sqlite } {
+    job_status(db, job_id) == "running"
+}
+
+priv fn exit_status(program: str, exit: std.sys.Exit) -> (bool, str) {
+    match exit {
+        std.sys.Exit.Code { code } => (code == 0u8, "${program} exited with code ${code}"),
+        std.sys.Exit.Signal { number } => (false, "${program} exited with signal ${number}"),
+        _ => (false, "${program} failed"),
+    }
+}
+
+priv fn take_active(slot: std.sync.Mutex<Option<ActiveJob>>) -> Option<ActiveJob> {
+    std.sync.Mutex.with<Option<ActiveJob>, Option<ActiveJob>>(slot, |mut inner: Option<ActiveJob>| -> Option<ActiveJob> {
+        std.mem.replace<Option<ActiveJob>>(mut inner, Option.None)
+    })
+}
+
+priv fn put_active(slot: std.sync.Mutex<Option<ActiveJob>>, move job: Option<ActiveJob>) needs { std.sys.Fs, std.sys.Process } {
+    let prev: Option<ActiveJob> = std.sync.Mutex.with<Option<ActiveJob>, Option<ActiveJob>>(slot, |mut inner: Option<ActiveJob>| -> Option<ActiveJob> {
+        std.mem.replace<Option<ActiveJob>>(mut inner, move job)
+    })
+    match prev {
+        .Some(old) => stop_job(move old),
+        .None => (),
+    }
+}
+
+priv fn stop_job(move job: ActiveJob) needs { std.sys.Fs, std.sys.Process } {
+    job.child.abort()
+    match job.output_path {
+        .Some(path) => { let _ = remove_file(path) },
+        .None => (),
+    }
+}
+
+priv fn stop_ticker(move slot: std.sync.Mutex<Option<ActiveJob>>) needs { std.sys.Fs, std.sys.Process } {
+    let active = std.sync.Mutex.into_inner<Option<ActiveJob>>(move slot)
+    match active {
+        .Some(job) => stop_job(move job),
+        .None => (),
+    }
+}
+
+pub fn reset_running_jobs(db: u64) needs { Sqlite, std.sys.Stdio } {
+    let changed = exec_params(db, "UPDATE jobs SET status = 'pending', updated_at = datetime('now') WHERE type = 'transcode' AND status = 'running'", []) catch { DbError { .. } => 0 }
+    if changed > 0 {
+        let _ = std.sys.Stdio.eprintln("[worker] Re-queued ${changed} interrupted transcode job(s)")
+    }
+}
+
+priv fn fail_job(db: u64, job_id: i64, media_id: i64, message: str, partial: Option<str>) needs { Sqlite, http.SseHub, std.sys.Fs, std.sys.Stdio } {
+    match partial {
+        .Some(path) => { let _ = remove_file(path) },
+        .None => (),
+    }
+    let pm: Vec<SqlParam> = [SqlParam.Int(media_id)]
+    let _ = exec_params(db, "UPDATE media SET status = 'error', updated_at = datetime('now') WHERE id = ?", pm.view_of()) catch { DbError { .. } => 0 }
+    let pj: Vec<SqlParam> = [SqlParam.Text(message.clone()), SqlParam.Int(job_id)]
+    let _ = exec_params(db, "UPDATE jobs SET status = 'failed', error = ?, updated_at = datetime('now') WHERE id = ?", pj.view_of()) catch { DbError { .. } => 0 }
+    let _ = std.sys.Stdio.eprintln("[worker] Transcode job ${job_id} failed: ${message}")
+    publish_transcode_failed(media_id, job_id, message)
+}
+
+priv fn complete_ready(db: u64, job_id: i64, media_id: i64, transcoded: Option<str>, original: Option<str>) needs { Sqlite, http.SseHub, std.sys.Fs, std.sys.Stdio } {
+    match transcoded.clone() {
+        .Some(path) => {
+            let pm: Vec<SqlParam> = [SqlParam.Text(path), SqlParam.Int(media_id)]
+            let _ = exec_params(db, "UPDATE media SET status = 'ready', transcoded_path = ?, updated_at = datetime('now') WHERE id = ?", pm.view_of()) catch { DbError { .. } => 0 }
+        },
+        .None => {
+            let pm: Vec<SqlParam> = [SqlParam.Int(media_id)]
+            let _ = exec_params(db, "UPDATE media SET status = 'ready', updated_at = datetime('now') WHERE id = ?", pm.view_of()) catch { DbError { .. } => 0 }
+        },
+    }
+    let pj: Vec<SqlParam> = [SqlParam.Int(job_id)]
+    let _ = exec_params(db, "UPDATE jobs SET status = 'completed', progress = 100, updated_at = datetime('now') WHERE id = ?", pj.view_of()) catch { DbError { .. } => 0 }
+    match original {
+        .Some(path) => {
+            let _ = remove_file(path)
+            let _ = std.sys.Stdio.eprintln("[worker] Deleted original: ${path}")
+        },
+        .None => (),
+    }
+    publish_transcode_complete(media_id, job_id)
+}
+
+priv fn claim_next_job(db: u64) -> Option<PendingJob> needs { Sqlite } {
+    let sql = "SELECT j.id, j.media_id, m.path, m.duration FROM jobs j JOIN media m ON m.id = j.media_id WHERE j.type = 'transcode' AND j.status = 'pending' ORDER BY j.priority DESC, j.id ASC LIMIT 1"
+    let rows = query_rows(db, sql, []) catch { DbError { .. } => return .None }
+    if rows.len() == 0 { return .None }
+    let job_id = rows[0].int(0)
+    let media_id = rows[0].int(1)
+    let media_path = rows[0].text(2)
+    let duration = rows[0].real(3)
+    let pj: Vec<SqlParam> = [SqlParam.Int(job_id)]
+    let changed = exec_params(db, "UPDATE jobs SET status = 'running', updated_at = datetime('now') WHERE id = ? AND status = 'pending'", pj.view_of()) catch { DbError { .. } => return .None }
+    if changed == 0 { return .None }
+    let pm: Vec<SqlParam> = [SqlParam.Int(media_id)]
+    let _ = exec_params(db, "UPDATE media SET status = 'probing', updated_at = datetime('now') WHERE id = ?", pm.view_of()) catch { DbError { .. } => 0 }
+    Option.Some(PendingJob { job_id, media_id, media_path, duration })
+}
+
+priv fn start_next_job(db: u64, slot: std.sync.Mutex<Option<ActiveJob>>) needs { Sqlite, http.SseHub, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let pending = match claim_next_job(db) {
+        .Some(job) => job,
+        .None => return,
+    }
+    let bin = photo_quest_worker.ffprobe_bin()
+    let cmd = photo_quest_worker.probe_command(bin, pending.media_path)
+    let child = std.sys.spawn_io(cmd, spawn_options()) catch { e => {
+        fail_job(db, pending.job_id, pending.media_id, "Failed to spawn ffprobe: $e", Option.None)
+        return
+    } }
+    let active = ActiveJob {
+        job_id: pending.job_id,
+        media_id: pending.media_id,
+        media_path: pending.media_path,
+        phase: JobPhase.Probing,
+        child,
+        out: std.bytes.Bytes.with_capacity(8192),
+        err: std.bytes.Bytes.new(),
+        tail: "",
+        duration: pending.duration,
+        output_path: Option.None,
+        last_progress: -1i64,
+    }
+    put_active(slot, Option.Some(move active))
+}
+
+priv fn read_available_child(mut job: ActiveJob) -> (u64, u64) {
+    let out_n = job.child.read_stdout_within(mut job.out, 0) catch { std.sys.IoError { .. } => 0u64 }
+    let err_n = job.child.read_stderr_within(mut job.err, 0) catch { std.sys.IoError { .. } => 0u64 }
+    (out_n, err_n)
+}
+
+priv fn drain_child(mut job: ActiveJob) {
+    let more = true
+    let guard = 0u64
+    while more && guard < 1000u64 {
+        let out_n = job.child.read_stdout_within(mut job.out, 0) catch { std.sys.IoError { .. } => 0u64 }
+        let err_n = job.child.read_stderr_within(mut job.err, 0) catch { std.sys.IoError { .. } => 0u64 }
+        if out_n == 0 && err_n == 0 { more = false }
+    }
+}
+
+priv fn update_progress(db: u64, mut job: ActiveJob) needs { Sqlite, http.SseHub } {
+    let err_n = job.child.read_stderr_within(mut job.err, 0) catch { std.sys.IoError { .. } => 0u64 }
+    let _ = job.child.read_stdout_within(mut job.out, 0) catch { std.sys.IoError { .. } => 0u64 }
+    job.out.clear()
+    if err_n == 0 { return }
+    let chunk_vec = std.slice.to_vec(job.err.view_of())
+    job.err.clear()
+    let chunk = std.sys.decode_utf8_lossy(chunk_vec)
+    job.tail.push(chunk)
+    if job.tail.len() > 512u64 {
+        let cut = job.tail.floor_char_boundary(job.tail.len() - 512u64)
+        job.tail = job.tail[cut..job.tail.len()].clone()
+    }
+    match photo_quest_worker.parse_progress_time(job.tail) {
+        .Some(secs) => {
+            let progress = if job.duration > 0.0 {
+                let raw = (secs / job.duration * 100.0).round().to_i64()
+                if raw < 0 { 0 } else if raw > 99 { 99 } else { raw }
+            } else { 0i64 }
+            if progress != job.last_progress {
+                job.last_progress = progress
+                let pj: Vec<SqlParam> = [SqlParam.Real(progress.to_f64()), SqlParam.Int(job.job_id)]
+                let _ = exec_params(db, "UPDATE jobs SET progress = ?, updated_at = datetime('now') WHERE id = ?", pj.view_of()) catch { DbError { .. } => 0 }
+                publish_transcode_progress(job.media_id, job.job_id, progress, secs)
+            }
+        },
+        .None => (),
+    }
+}
+
+priv fn finish_probe(db: u64, move job: ActiveJob) -> Option<ActiveJob> needs { Sqlite, http.SseHub, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    drain_child(mut job)
+    let exit = job.child.close_exit() catch { e => {
+        fail_job(db, job.job_id, job.media_id, "Failed to wait for ffprobe: $e", Option.None)
+        return Option.None
+    } }
+    let (ok, reason) = exit_status("ffprobe", exit)
+    if !ok {
+        fail_job(db, job.job_id, job.media_id, reason, Option.None)
+        return Option.None
+    }
+    let text = job.out.to_str() catch { std.Malformed { .. } => {
+        fail_job(db, job.job_id, job.media_id, "Failed to parse ffprobe output", Option.None)
+        return Option.None
+    } }
+    let info = match photo_quest_worker.parse_probe_json(text) {
+        .Some(info) => info,
+        .None => {
+            fail_job(db, job.job_id, job.media_id, "Failed to parse ffprobe output", Option.None)
+            return Option.None
+        },
+    }
+    let p: Vec<SqlParam> = [SqlParam.Text(info.codec.clone()), SqlParam.Real(info.duration), SqlParam.Int(info.width.to_i64()), SqlParam.Int(info.height.to_i64()), SqlParam.Int(job.media_id)]
+    let _ = exec_params(db, "UPDATE media SET status = 'probed', codec = ?, duration = ?, width = ?, height = ?, updated_at = datetime('now') WHERE id = ?", p.view_of()) catch { DbError { .. } => 0 }
+    if !job_is_running(db, job.job_id) { return Option.None }
+    if !photo_quest_worker.needs_transcode(info, job.media_path) {
+        let _ = std.sys.Stdio.eprintln("[worker] Already H.264+AAC MP4, marking ready: ${job.media_path}")
+        complete_ready(db, job.job_id, job.media_id, Option.None, Option.None)
+        return Option.None
+    }
+    let output_path = photo_quest_worker.choose_output_path(job.media_path)
+    let pm: Vec<SqlParam> = [SqlParam.Int(job.media_id)]
+    let _ = exec_params(db, "UPDATE media SET status = 'transcoding', updated_at = datetime('now') WHERE id = ?", pm.view_of()) catch { DbError { .. } => 0 }
+    let bin = photo_quest_worker.ffmpeg_bin()
+    let cmd = photo_quest_worker.transcode_command(bin, job.media_path, output_path, info)
+    let child = std.sys.spawn_io(cmd, spawn_options()) catch { e => {
+        fail_job(db, job.job_id, job.media_id, "Failed to spawn ffmpeg: $e", Option.Some(output_path))
+        return Option.None
+    } }
+    let _ = std.sys.Stdio.eprintln("[worker] Transcoding media ${job.media_id} -> ${output_path}")
+    Option.Some(ActiveJob {
+        job_id: job.job_id,
+        media_id: job.media_id,
+        media_path: job.media_path,
+        phase: JobPhase.Transcoding,
+        child,
+        out: std.bytes.Bytes.new(),
+        err: std.bytes.Bytes.new(),
+        tail: "",
+        duration: info.duration,
+        output_path: Option.Some(output_path),
+        last_progress: -1i64,
+    })
+}
+
+priv fn finish_transcode(db: u64, move job: ActiveJob) -> Option<ActiveJob> needs { Sqlite, http.SseHub, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    update_progress(db, mut job)
+    drain_child(mut job)
+    //  update_progress again for the drained tail
+    if job.err.len() > 0 {
+        let chunk_vec = std.slice.to_vec(job.err.view_of())
+        job.err.clear()
+        let chunk = std.sys.decode_utf8_lossy(chunk_vec)
+        job.tail.push(chunk)
+        match photo_quest_worker.parse_progress_time(job.tail) {
+            .Some(secs) => {
+                let progress = if job.duration > 0.0 {
+                    let raw = (secs / job.duration * 100.0).round().to_i64()
+                    if raw < 0 { 0 } else if raw > 99 { 99 } else { raw }
+                } else { 0i64 }
+                if progress != job.last_progress {
+                    job.last_progress = progress
+                    let pj: Vec<SqlParam> = [SqlParam.Real(progress.to_f64()), SqlParam.Int(job.job_id)]
+                    let _ = exec_params(db, "UPDATE jobs SET progress = ?, updated_at = datetime('now') WHERE id = ?", pj.view_of()) catch { DbError { .. } => 0 }
+                    publish_transcode_progress(job.media_id, job.job_id, progress, secs)
+                }
+            },
+            .None => (),
+        }
+    }
+    let exit = job.child.close_exit() catch { e => {
+        fail_job(db, job.job_id, job.media_id, "Failed to wait for ffmpeg: $e", job.output_path)
+        return Option.None
+    } }
+    let (ok, reason) = exit_status("ffmpeg", exit)
+    if !ok {
+        fail_job(db, job.job_id, job.media_id, reason, job.output_path)
+        return Option.None
+    }
+    if !job_is_running(db, job.job_id) {
+        match job.output_path {
+            .Some(path) => { let _ = remove_file(path) },
+            .None => (),
+        }
+        return Option.None
+    }
+    let output_path = match job.output_path {
+        .Some(path) => path.clone(),
+        .None => return Option.None,
+    }
+    let bin = photo_quest_worker.ffprobe_bin()
+    let cmd = photo_quest_worker.probe_command(bin, output_path)
+    let child = std.sys.spawn_io(cmd, spawn_options()) catch { e => {
+        fail_job(db, job.job_id, job.media_id, "Failed to spawn ffprobe: $e", Option.Some(output_path))
+        return Option.None
+    } }
+    Option.Some(ActiveJob {
+        job_id: job.job_id,
+        media_id: job.media_id,
+        media_path: job.media_path,
+        phase: JobPhase.Verifying,
+        child,
+        out: std.bytes.Bytes.with_capacity(8192),
+        err: std.bytes.Bytes.new(),
+        tail: "",
+        duration: job.duration,
+        output_path: Option.Some(output_path),
+        last_progress: job.last_progress,
+    })
+}
+
+priv fn finish_verify(db: u64, move job: ActiveJob) -> Option<ActiveJob> needs { Sqlite, http.SseHub, std.sys.Process, std.sys.Fs, std.sys.Stdio } {
+    drain_child(mut job)
+    let exit = job.child.close_exit() catch { e => {
+        fail_job(db, job.job_id, job.media_id, "Failed to wait for ffprobe: $e", job.output_path)
+        return Option.None
+    } }
+    let (ok, reason) = exit_status("ffprobe", exit)
+    if !ok {
+        fail_job(db, job.job_id, job.media_id, "output verification failed: ${reason}", job.output_path)
+        return Option.None
+    }
+    let text = job.out.to_str() catch { std.Malformed { .. } => {
+        fail_job(db, job.job_id, job.media_id, "output verification failed: Failed to parse ffprobe output", job.output_path)
+        return Option.None
+    } }
+    let info = match photo_quest_worker.parse_probe_json(text) {
+        .Some(info) => info,
+        .None => {
+            fail_job(db, job.job_id, job.media_id, "output verification failed: Failed to parse ffprobe output", job.output_path)
+            return Option.None
+        },
+    }
+    let check = photo_quest_worker.verify_probe(info, job.duration)
+    if !check.ok {
+        fail_job(db, job.job_id, job.media_id, "output verification failed: ${check.reason}", job.output_path)
+        return Option.None
+    }
+    let _ = std.sys.Stdio.eprintln("[worker] Verified output: ${check.duration}s ${check.codec}")
+    complete_ready(db, job.job_id, job.media_id, job.output_path, Option.Some(job.media_path))
+    let _ = std.sys.Stdio.eprintln("[worker] Done: ${job.output_path ?? ""}")
+    Option.None
+}
+
+priv fn advance_job(db: u64, move job: ActiveJob) -> Option<ActiveJob> needs { Sqlite, http.SseHub, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    if !job_is_running(db, job.job_id) {
+        stop_job(move job)
+        return Option.None
+    }
+    match job.phase {
+        .Probing => {
+            let _ = read_available_child(mut job)
+            let waited: Option<std.sys.Exit> = job.child.try_wait() catch { std.sys.IoError { .. } => Option.None }
+            if waited is .None { return Option.Some(job) }
+            finish_probe(db, move job)
+        },
+        .Transcoding => {
+            update_progress(db, mut job)
+            let waited: Option<std.sys.Exit> = job.child.try_wait() catch { std.sys.IoError { .. } => Option.None }
+            if waited is .None { return Option.Some(job) }
+            finish_transcode(db, move job)
+        },
+        .Verifying => {
+            let _ = read_available_child(mut job)
+            let waited: Option<std.sys.Exit> = job.child.try_wait() catch { std.sys.IoError { .. } => Option.None }
+            if waited is .None { return Option.Some(job) }
+            finish_verify(db, move job)
+        },
+    }
+}
+
+priv fn tick_jobs(db: u64, slot: std.sync.Mutex<Option<ActiveJob>>) needs { Sqlite, http.SseHub, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let current = take_active(slot)
+    match current {
+        .Some(job) => {
+            let next = advance_job(db, move job)
+            match next {
+                .Some(active) => put_active(slot, Option.Some(move active)),
+                .None => (),
+            }
+        },
+        .None => start_next_job(db, slot),
+    }
+}
+
+pub layer JobTicker(db: u64): http.Ticker
+    needs { Sqlite, http.SseHub, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio }
+{
+    let slot: std.sync.Mutex<Option<ActiveJob>> = std.sync.Mutex.new(Option.None)
+    defer stop_ticker(move slot)
+
+    fn on_tick(_now_ms: u64) -> http.TickAction {
+        tick_jobs(db, slot)
+        http.TickAction.Continue
+    }
+}

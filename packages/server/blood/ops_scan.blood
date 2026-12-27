@@ -1,0 +1,381 @@
+namespace photo_quest_server
+
+pub fn normalize_dir(dir_path: str) -> str {
+    let trimmed = dir_path.trim()
+    let cleaned = trimmed.replace("\"", "").replace("'", "")
+    let text = ""
+    for c in cleaned.chars() {
+        if c == '/' { text.push(path_sep()) } else { std.text.push_scalar(mut text, c) }
+    }
+    text
+}
+
+pub fn create_folder_hierarchy(db: u64, scan_root: str, files: Vec<str>) needs { Sqlite } {
+    let _ = exec_params(db, "INSERT OR IGNORE INTO folders (path) VALUES (?)", [SqlParam.Text(scan_root.clone())]) catch { DbError { .. } => 0 }
+    for file in files {
+        let cur = path_dirname(file)
+        let guard = 0u64
+        while guard < 256 {
+            guard += 1
+            if cur.len() < scan_root.len() { break }
+            let _ = exec_params(db, "INSERT OR IGNORE INTO folders (path) VALUES (?)", [SqlParam.Text(cur.clone())]) catch { DbError { .. } => 0 }
+            if cur == scan_root { break }
+            let parent = path_dirname(cur)
+            if parent == cur { break }
+            cur = parent
+        }
+    }
+}
+
+pub fn process_import_item(db: u64, item_id: i64, file_path: str) needs { Sqlite, std.sys.Fs } {
+    if !is_media_file(file_path) {
+        mark_queue_failed(db, item_id, "Unsupported file type")
+        return
+    }
+    let ext = path_extname(file_path)
+    let title = basename_without_ext(file_path)
+    let folder = path_dirname(file_path)
+    let media_type = if is_image_ext(ext) { "image" } else { "video" }
+    if !is_file(file_path) {
+        mark_queue_failed(db, item_id, "File not found")
+        return
+    }
+    let mtime = file_mtime_ns(file_path)
+    let date_taken = capture_date(db, file_path, mtime)
+    //  fast path: already in library 
+    let existing = query_rows(db, "SELECT id FROM media WHERE path = ? AND hidden = 0", [SqlParam.Text(file_path.clone())]) catch { DbError { .. } => [] }
+    if existing.len() > 0 {
+        let id = existing[0].int(0)
+        let _ = exec_params(db, "UPDATE media SET date_taken = ? WHERE id = ?", [SqlParam.Text(date_taken), SqlParam.Int(id)]) catch { DbError { .. } => 0 }
+        mark_queue_completed(db, item_id)
+        return
+    }
+    //  skip transcoded outputs of existing records 
+    let derived = query_rows(db, "SELECT id FROM media WHERE transcoded_path = ?", [SqlParam.Text(file_path.clone())]) catch { DbError { .. } => [] }
+    if derived.len() > 0 {
+        mark_queue_completed(db, item_id)
+        return
+    }
+    let hash = photo_quest_hash.hash_file(file_path) catch { std.sys.IoError { .. } => return }
+    let _ = exec_params(db, "INSERT OR IGNORE INTO folders (path) VALUES (?)", [SqlParam.Text(folder.clone())]) catch { DbError { .. } => 0 }
+    let hidden = query_rows(db, "SELECT id FROM media WHERE hash = ? AND hidden = 1", [SqlParam.Text(hash.clone())]) catch { DbError { .. } => [] }
+    if hidden.len() > 0 {
+        let hid = hidden[0].int(0)
+        let p: Vec<SqlParam> = [SqlParam.Text(file_path.clone()), SqlParam.Text(folder.clone()), SqlParam.Text(date_taken.clone()), SqlParam.Int(photo_quest_shared.HASH_VERSION.to_i64()), SqlParam.Int(hid)]
+        let _ = exec_params(db, "UPDATE media SET path = ?, folder = ?, hidden = 0, date_taken = ?, hash_version = ?, updated_at = datetime('now') WHERE id = ?", p.view_of()) catch { DbError { .. } => 0 }
+    } else {
+        let exists = query_rows(db, "SELECT id FROM media WHERE path = ?", [SqlParam.Text(file_path.clone())]) catch { DbError { .. } => [] }
+        if exists.len() > 0 {
+            let p: Vec<SqlParam> = [SqlParam.Text(hash.clone()), SqlParam.Int(photo_quest_shared.HASH_VERSION.to_i64()), SqlParam.Text(date_taken.clone()), SqlParam.Text(file_path.clone())]
+            let _ = exec_params(db, "UPDATE media SET hash = ?, hash_version = ?, date_taken = ? WHERE path = ? AND (hash IS NULL OR date_taken IS NULL)", p.view_of()) catch { DbError { .. } => 0 }
+        } else {
+            let p: Vec<SqlParam> = [SqlParam.Text(file_path.clone()), SqlParam.Text(title), SqlParam.Text(media_type.clone()), SqlParam.Text(folder.clone()), SqlParam.Text(hash.clone()), SqlParam.Int(photo_quest_shared.HASH_VERSION.to_i64()), SqlParam.Text(date_taken.clone())]
+            let _ = exec_params(db, "INSERT INTO media (path, title, type, folder, status, hash, hash_version, date_taken) VALUES (?, ?, ?, ?, 'ready', ?, ?, ?)", p.view_of()) catch { DbError { .. } => 0 }
+        }
+    }
+    mark_queue_completed(db, item_id)
+}
+
+priv fn mark_queue_failed(db: u64, item_id: i64, msg: str) needs { Sqlite } {
+    let p: Vec<SqlParam> = [SqlParam.Text(msg.clone()), SqlParam.Int(item_id)]
+    let _ = exec_params(db, "UPDATE import_queue SET status = 'failed', error = ? WHERE id = ?", p.view_of()) catch { DbError { .. } => 0 }
+}
+
+priv fn mark_queue_completed(db: u64, item_id: i64) needs { Sqlite } {
+    let _ = exec_params(db, "UPDATE import_queue SET status = 'completed' WHERE id = ?", [SqlParam.Int(item_id)]) catch { DbError { .. } => 0 }
+}
+
+pub fn scan_dir(db: u64, dir_path: str) -> ApiResult needs { Sqlite, std.sys.Fs } {
+    let dir = normalize_dir(dir_path)
+    if !file_exists(dir) { return api_err(400u16, "Directory not found: $dir") }
+    if !is_dir(dir) { return api_err(400u16, "Not a directory: $dir") }
+    let _ = exec_params(db, "INSERT INTO scans (dir_path, total, status) VALUES (?, 0, 'discovering')", [SqlParam.Text(dir.clone())]) catch { DbError { msg } => return api_err(500u16, msg) }
+    let sid = last_id(db)
+    let files: Vec<str> = []
+    walk_media(dir, mut files)
+    create_folder_hierarchy(db, dir, files.clone())
+    //  existing visible rows under this subtree 
+    let prefix = ""
+    prefix.push(dir.clone())
+    if !dir.ends_with(path_sep()) { prefix.push(path_sep()) }
+    let upper = "${prefix}\u{10ffff}"
+    let p_prefix: Vec<SqlParam> = [SqlParam.Text(prefix.clone()), SqlParam.Text(upper)]
+    let existing = query_rows(db, "SELECT id, path, type FROM media WHERE hidden = 0 AND path >= ? AND path < ?", p_prefix.view_of()) catch { DbError { msg } => return api_err(500u16, msg) }
+    let new_files: Vec<str> = []
+    for f in files.clone() {
+        let found = false
+        for r in existing {
+            if r.text(1) == f { found = true; break }
+        }
+        if !found { new_files.push(f.clone()) }
+    }
+    //  refresh capture dates for existing files 
+    for r in existing {
+        let id = r.int(0)
+        let path = r.text(1)
+        if is_file(path) {
+            let d = capture_date(db, path, file_mtime_ns(path))
+            let _ = exec_params(db, "UPDATE media SET date_taken = ? WHERE id = ? AND hidden = 0", [SqlParam.Text(d), SqlParam.Int(id)]) catch { DbError { .. } => 0 }
+        }
+    }
+    if new_files.len() == 0 {
+        let _ = exec_params(db, "UPDATE scans SET status = 'completed' WHERE id = ?", [SqlParam.Int(sid)]) catch { DbError { .. } => 0 }
+        let b = std.bytes.Bytes.new()
+        b.push_str("{\"scanId\":")
+        jq_int(mut b, sid)
+        b.push_str(",\"total\":0}")
+        return api_ok(b.to_str() ?? "{}")
+    }
+    for f in new_files.clone() {
+        let _ = exec_params(db, "INSERT INTO import_queue (scan_id, path, status) VALUES (?, ?, 'pending')", [SqlParam.Int(sid), SqlParam.Text(f.clone())]) catch { DbError { .. } => 0 }
+    }
+    let p_upd: Vec<SqlParam> = [SqlParam.Int(new_files.len().to_i64()), SqlParam.Int(sid)]
+    let _ = exec_params(db, "UPDATE scans SET status = 'importing', total = ? WHERE id = ?", p_upd.view_of()) catch { DbError { .. } => 0 }
+    let queue = query_rows(db, "SELECT id, path FROM import_queue WHERE scan_id = ? AND status = 'pending' ORDER BY id", [SqlParam.Int(sid)]) catch { DbError { .. } => [] }
+    for q in queue {
+        process_import_item(db, q.int(0), q.text(1))
+        let _ = exec_params(db, "UPDATE scans SET processed = processed + 1 WHERE id = ?", [SqlParam.Int(sid)]) catch { DbError { .. } => 0 }
+    }
+    let _ = exec_params(db, "UPDATE scans SET status = 'completed' WHERE id = ?", [SqlParam.Int(sid)]) catch { DbError { .. } => 0 }
+    let b = std.bytes.Bytes.new()
+    b.push_str("{\"scanId\":")
+    jq_int(mut b, sid)
+    b.push_str(",\"total\":")
+    jq_int(mut b, new_files.len().to_i64())
+    b.push_byte('}')
+    api_ok(b.to_str() ?? "{}")
+}
+
+pub fn import_uploaded_file(db: u64, file_path: str) -> ApiResult needs { Sqlite, std.sys.Fs } {
+    let dir = path_dirname(file_path)
+    let _ = exec_params(db, "INSERT INTO scans (dir_path, total, status) VALUES (?, 0, 'discovering')", [SqlParam.Text(dir.clone())]) catch { DbError { msg } => return api_err(500u16, msg) }
+    let sid = last_id(db)
+    let files: Vec<str> = [file_path.clone()]
+    create_folder_hierarchy(db, dir, files)
+    let existing = query_rows(db, "SELECT id FROM media WHERE path = ? AND hidden = 0", [SqlParam.Text(file_path.clone())]) catch { DbError { .. } => [] }
+    if existing.len() > 0 {
+        let _ = exec_params(db, "UPDATE scans SET status = 'completed' WHERE id = ?", [SqlParam.Int(sid)]) catch { DbError { .. } => 0 }
+        let b = std.bytes.Bytes.new()
+        b.push_str("{\"scanId\":")
+        jq_int(mut b, sid)
+        b.push_str(",\"total\":0}")
+        return api_ok(b.to_str() ?? "{}")
+    }
+    let _ = exec_params(db, "INSERT INTO import_queue (scan_id, path, status) VALUES (?, ?, 'pending')", [SqlParam.Int(sid), SqlParam.Text(file_path.clone())]) catch { DbError { .. } => 0 }
+    let iid = last_id(db)
+    let _ = exec_params(db, "UPDATE scans SET status = 'importing', total = 1 WHERE id = ?", [SqlParam.Int(sid)]) catch { DbError { .. } => 0 }
+    process_import_item(db, iid, file_path)
+    let _ = exec_params(db, "UPDATE scans SET processed = 1, status = 'completed' WHERE id = ?", [SqlParam.Int(sid)]) catch { DbError { .. } => 0 }
+    let b = std.bytes.Bytes.new()
+    b.push_str("{\"scanId\":")
+    jq_int(mut b, sid)
+    b.push_str(",\"total\":1}")
+    api_ok(b.to_str() ?? "{}")
+}
+
+pub fn write_scan_row(mut b: std.bytes.Bytes, r: Row) {
+    b.push_byte('{')
+    jq_key(mut b, "id")
+    jq_int(mut b, r.int(0))
+    b.push_byte(',')
+    jq_key(mut b, "dir_path")
+    jq_str(mut b, r.text(1))
+    b.push_byte(',')
+    jq_key(mut b, "total")
+    jq_int(mut b, r.int(2))
+    b.push_byte(',')
+    jq_key(mut b, "processed")
+    jq_int(mut b, r.int(3))
+    b.push_byte(',')
+    jq_key(mut b, "status")
+    jq_str(mut b, r.text(4))
+    b.push_byte(',')
+    jq_key(mut b, "created_at")
+    jq_str(mut b, r.text(5))
+    b.push_byte('}')
+}
+
+pub fn scans_json(db: u64, q: Vec<(str, str)>) -> ApiResult needs { Sqlite } {
+    match q_get(q, "id") {
+        .Some(id_str) => {
+            let id = std.num.parse_i64(id_str) catch {
+                std.Malformed { .. } => return api_err(404u16, "Scan not found"),
+                std.Overflow { .. } => return api_err(404u16, "Scan not found"),
+            }
+            let rows = query_rows(db, "SELECT * FROM scans WHERE id = ?", [SqlParam.Int(id)]) catch { DbError { msg } => return api_err(500u16, msg) }
+            if rows.len() == 0 { return api_err(404u16, "Scan not found") }
+            let b = std.bytes.Bytes.new()
+            write_scan_row(mut b, rows[0])
+            return api_ok(b.to_str() ?? "{}")
+        },
+        .None => (),
+    }
+    let rows = query_rows(db, "SELECT * FROM scans WHERE status != 'completed' UNION SELECT * FROM scans ORDER BY id DESC LIMIT 5", []) catch { DbError { msg } => return api_err(500u16, msg) }
+    let b = std.bytes.Bytes.new()
+    b.push_byte('[')
+    let first = true
+    for r in rows {
+        if !first { b.push_byte(',') }
+        first = false
+        write_scan_row(mut b, r)
+    }
+    b.push_byte(']')
+    api_ok(b.to_str() ?? "[]")
+}
+
+pub fn cancel_scan(db: u64, id: i64) -> ApiResult needs { Sqlite } {
+    let rows = query_rows(db, "SELECT id, status FROM scans WHERE id = ?", [SqlParam.Int(id)]) catch { DbError { msg } => return api_err(500u16, msg) }
+    if rows.len() == 0 { return api_err(404u16, "Scan not found") }
+    let status = rows[0].text(1)
+    if status != "importing" && status != "discovering" {
+        return api_err(400u16, "Scan is already $status")
+    }
+    let _ = exec_params(db, "UPDATE scans SET status = 'cancelled' WHERE status IN ('importing', 'discovering')", []) catch { DbError { .. } => 0 }
+    let b = std.bytes.Bytes.new()
+    b.push_str("{\"scanId\":")
+    jq_int(mut b, id)
+    b.push_str(",\"status\":\"cancelled\"}")
+    api_ok(b.to_str() ?? "{}")
+}
+
+pub fn jobs_json(db: u64) -> ApiResult needs { Sqlite } {
+    let sql = "SELECT j.id, j.media_id, j.type, j.status, j.progress, j.error, j.created_at, j.updated_at, m.title, m.type AS media_type FROM jobs j JOIN media m ON m.id = j.media_id WHERE j.type = 'transcode' ORDER BY j.id DESC"
+    let rows = query_rows(db, sql, []) catch { DbError { msg } => return api_err(500u16, msg) }
+    let b = std.bytes.Bytes.new()
+    b.push_str("{\"jobs\":[")
+    let first = true
+    for r in rows {
+        if !first { b.push_byte(',') }
+        first = false
+        b.push_byte('{')
+        jq_key(mut b, "id")
+        jq_int(mut b, r.int(0))
+        b.push_byte(',')
+        jq_key(mut b, "media_id")
+        jq_int(mut b, r.int(1))
+        b.push_byte(',')
+        jq_key(mut b, "type")
+        jq_str(mut b, r.text(2))
+        b.push_byte(',')
+        jq_key(mut b, "status")
+        jq_str(mut b, r.text(3))
+        b.push_byte(',')
+        jq_key(mut b, "progress")
+        jq_opt_real(mut b, r.opt_real(4))
+        b.push_byte(',')
+        jq_key(mut b, "error")
+        jq_opt_str(mut b, r.opt_text(5))
+        b.push_byte(',')
+        jq_key(mut b, "created_at")
+        jq_str(mut b, r.text(6))
+        b.push_byte(',')
+        jq_key(mut b, "updated_at")
+        jq_str(mut b, r.text(7))
+        b.push_byte(',')
+        jq_key(mut b, "title")
+        jq_str(mut b, r.text(8))
+        b.push_byte(',')
+        jq_key(mut b, "media_type")
+        jq_str(mut b, r.text(9))
+        b.push_byte('}')
+    }
+    b.push_str("]}")
+    api_ok(b.to_str() ?? "{\"jobs\":[]}")
+}
+
+pub fn pause_jobs(db: u64) -> ApiResult needs { Sqlite } {
+    let changed = exec_params(db, "UPDATE jobs SET status = 'paused', updated_at = datetime('now') WHERE type = 'transcode' AND status IN ('pending', 'running')", []) catch { DbError { msg } => return api_err(500u16, msg) }
+    let _ = exec_params(db, "UPDATE media SET status = 'probed', updated_at = datetime('now') WHERE status = 'transcoding'", []) catch { DbError { .. } => 0 }
+    let b = std.bytes.Bytes.new()
+    b.push_str("{\"paused\":")
+    jq_int(mut b, changed)
+    b.push_byte('}')
+    api_ok(b.to_str() ?? "{}")
+}
+
+pub fn resume_jobs(db: u64) -> ApiResult needs { Sqlite } {
+    let changed = exec_params(db, "UPDATE jobs SET status = 'pending', updated_at = datetime('now') WHERE type = 'transcode' AND status = 'paused'", []) catch { DbError { msg } => return api_err(500u16, msg) }
+    let b = std.bytes.Bytes.new()
+    b.push_str("{\"resumed\":")
+    jq_int(mut b, changed)
+    b.push_byte('}')
+    api_ok(b.to_str() ?? "{}")
+}
+
+pub fn cancel_job(db: u64, id: i64) -> ApiResult needs { Sqlite } {
+    let rows = query_rows(db, "SELECT id, media_id, status FROM jobs WHERE id = ?", [SqlParam.Int(id)]) catch { DbError { msg } => return api_err(500u16, msg) }
+    if rows.len() == 0 { return api_err(404u16, "Job not found") }
+    let media_id = rows[0].int(1)
+    let _ = exec_params(db, "UPDATE jobs SET status = 'cancelled', updated_at = datetime('now') WHERE id = ?", [SqlParam.Int(id)]) catch { DbError { .. } => 0 }
+    let _ = exec_params(db, "UPDATE media SET status = 'probed', updated_at = datetime('now') WHERE id = ? AND status IN ('pending', 'probing', 'transcoding')", [SqlParam.Int(media_id)]) catch { DbError { .. } => 0 }
+    api_ok("{\"cancelled\":true}")
+}
+
+pub fn retry_job(db: u64, id: i64) -> ApiResult needs { Sqlite } {
+    let rows = query_rows(db, "SELECT id, media_id, status FROM jobs WHERE id = ?", [SqlParam.Int(id)]) catch { DbError { msg } => return api_err(500u16, msg) }
+    if rows.len() == 0 { return api_err(404u16, "Job not found") }
+    let status = rows[0].text(2)
+    if status != "cancelled" && status != "failed" {
+        return api_err(400u16, "Only cancelled or failed jobs can be retried")
+    }
+    let media_id = rows[0].int(1)
+    let _ = exec_params(db, "UPDATE jobs SET status = 'pending', error = NULL, progress = 0, updated_at = datetime('now') WHERE id = ?", [SqlParam.Int(id)]) catch { DbError { .. } => 0 }
+    let _ = exec_params(db, "UPDATE media SET status = 'pending', updated_at = datetime('now') WHERE id = ?", [SqlParam.Int(media_id)]) catch { DbError { .. } => 0 }
+    api_ok("{\"retried\":true}")
+}
+
+pub fn transcode_now(db: u64, id: i64) -> Option<i64> needs { Sqlite } {
+    let rows = query_rows(db, "SELECT type, status FROM media WHERE id = ?", [SqlParam.Int(id)]) catch { DbError { .. } => return .None }
+    if rows.len() == 0 { return .None }
+    if rows[0].text(0) != "video" { return .None }
+    if rows[0].text(1) == "ready" { return .None }
+    let job = queue_transcode_job(db, id)
+    if job is .Some(_) {
+        let _ = exec_params(db, "UPDATE media SET status = 'pending', updated_at = datetime('now') WHERE id = ? AND status = 'error'", [SqlParam.Int(id)]) catch { DbError { .. } => 0 }
+    }
+    job
+}
+
+pub fn media_add(db: u64, body: Option<std.json.Value>) -> ApiResult needs { Sqlite } {
+    let folder_id = body_str(body, "folderId") ?? return api_err(400u16, "Missing required fields: folderId, folderName, files")
+    let folder_name = body_str(body, "folderName") ?? return api_err(400u16, "Missing required fields: folderId, folderName, files")
+    let files_opt = body_list(body, "files")
+    let files = match files_opt { .Some(f) => f, .None => return api_err(400u16, "Missing required fields: folderId, folderName, files") }
+    let added = 0i64
+    for fv in files {
+        let name = match val_field(fv, "name") { .Some(v) => val_str(v) ?? "", .None => "" }
+        let fpath = match val_field(fv, "path") { .Some(v) => val_str(v) ?? "", .None => "" }
+        if name.len() == 0 { continue }
+        let ext = path_extname(name)
+        let title = basename_without_ext(name)
+        let media_type = if is_image_ext(ext) { "image" } else { "video" }
+        let media_path = "${folder_id}:${fpath}"
+        let p: Vec<SqlParam> = [SqlParam.Text(media_path), SqlParam.Text(title), SqlParam.Text(media_type), SqlParam.Text(folder_name.clone())]
+        let ch = exec_params(db, "INSERT OR IGNORE INTO media (path, title, type, folder, status) VALUES (?, ?, ?, ?, 'ready')", p.view_of()) catch { DbError { .. } => 0 }
+        if ch > 0 { added += 1 }
+    }
+    let b = std.bytes.Bytes.new()
+    b.push_str("{\"added\":")
+    jq_int(mut b, added)
+    b.push_byte('}')
+    api_ok(b.to_str() ?? "{}")
+}
+
+pub fn remove_folder(db: u64, id: i64) -> ApiResult needs { Sqlite } {
+    let rows = query_rows(db, "SELECT path FROM folders WHERE id = ?", [SqlParam.Int(id)]) catch { DbError { msg } => return api_err(500u16, msg) }
+    if rows.len() == 0 { return api_err(404u16, "Folder not found") }
+    let path = rows[0].text(0)
+    let p: Vec<SqlParam> = [SqlParam.Text(path.clone()), SqlParam.Text("${path}/%"), SqlParam.Text("${path}\\%")]
+    let hidden = exec_params(db, "UPDATE media SET hidden = 1, updated_at = datetime('now') WHERE folder = ? OR folder LIKE ? OR folder LIKE ?", p.view_of()) catch { DbError { msg } => return api_err(500u16, msg) }
+    let _ = exec_params(db, "DELETE FROM folders WHERE path = ? OR path LIKE ? OR path LIKE ?", p.view_of()) catch { DbError { .. } => 0 }
+    let b = std.bytes.Bytes.new()
+    b.push_byte('{')
+    jq_key(mut b, "folder")
+    jq_str(mut b, path)
+    b.push_byte(',')
+    jq_key(mut b, "hidden")
+    jq_int(mut b, hidden)
+    b.push_byte('}')
+    api_ok(b.to_str() ?? "{}")
+}
+

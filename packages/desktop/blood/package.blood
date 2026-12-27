@@ -1,0 +1,16 @@
+Package {
+    name: "photo_quest_desktop"
+    version: "1.0.0"
+    entry: "photo_quest_desktop.main"
+    caps: [.Env, .Fs, .Process, .Net, .Clock, .Stdio]
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "photo_quest_shared", source: .Path { path: "../../shared/blood" }, caps: [.Env, .Fs] }
+    ]
+    ffi: Ffi {
+        symbols: ["shell32_*", "advapi32_*", "user32_*"]
+        windows: Link { libs: ["shell32", "advapi32", "user32"] }
+    }
+}
+

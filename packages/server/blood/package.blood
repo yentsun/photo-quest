@@ -1,0 +1,18 @@
+Package {
+    name: "photo_quest_server"
+    version: "1.0.0"
+    entry: "photo_quest_server.main"
+    deps: [
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "photo_quest_shared", source: .Path { path: "../../shared/blood" }, caps: [.Env, .Fs] }
+        Dep { name: "photo_quest_worker", source: .Path { path: "../../worker/blood" }, caps: [.Env, .Fs, .Process] }
+    ]
+    ffi: Ffi {
+        symbols: ["sqlite3_*"]
+        windows: Link { libs: ["winsqlite3"] }
+        linux: Link { libs: ["sqlite3"] }
+        macos: Link { libs: ["sqlite3"] }
+    }
+}
+
+

@@ -1,0 +1,133 @@
+namespace photo_quest_mcp
+
+pub fn val_field(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    match v {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                if keys[i] == key { return .Some(values[i].clone()) }
+            }
+            .None
+        },
+        _ => .None,
+    }
+}
+
+pub fn val_str(v: std.json.Value) -> Option<str> {
+    match v {
+        .Str { value } => .Some(value.clone()),
+        _ => .None,
+    }
+}
+
+pub fn val_bool(v: std.json.Value) -> Option<bool> {
+    match v {
+        .Bool { value } => .Some(value),
+        _ => .None,
+    }
+}
+
+pub fn val_i64(v: std.json.Value) -> Option<i64> {
+    match v {
+        .Number { value } => {
+            let parsed = std.num.parse_i64(value.text) catch {
+                std.Malformed { .. } => return Option.None,
+                std.Overflow { .. } => return Option.None,
+            }
+            Option.Some(parsed)
+        },
+        _ => .None,
+    }
+}
+
+/// Parse a media row's JSON-encoded columns so tool output is directly usable.
+pub fn parse_media_row(v: std.json.Value) -> std.json.Value {
+    match v.clone() {
+        .Object { keys, values } => {
+            let out_keys = std.buf.new<str>()
+            let out_values = std.buf.new<std.json.Value>()
+            for i in 0..keys.len() {
+                out_keys.push(keys[i].clone())
+                let value = values[i].clone()
+                if keys[i] == "tags" || keys[i] == "effect_config" {
+                    match val_str(value) {
+                        .Some(s) => match decode_value(s) {
+                            .Some(parsed) => value = parsed,
+                            .None => (),
+                        },
+                        .None => (),
+                    }
+                }
+                out_values.push(value)
+            }
+            .Object { keys: out_keys, values: out_values }
+        },
+        other => other,
+    }
+}
+
+/// Parse the media rows nested inside duplicate/failed groups.
+pub fn parse_groups(v: std.json.Value) -> std.json.Value {
+    match v.clone() {
+        .Object { keys, values } => {
+            let out_keys = std.buf.new<str>()
+            let out_values = std.buf.new<std.json.Value>()
+            for i in 0..keys.len() {
+                out_keys.push(keys[i].clone())
+                let value = values[i].clone()
+                if keys[i] == "groups" {
+                    value = parse_group_list(value)
+                }
+                out_values.push(value)
+            }
+            .Object { keys: out_keys, values: out_values }
+        },
+        other => other,
+    }
+}
+
+priv fn parse_group_list(v: std.json.Value) -> std.json.Value {
+    match v.clone() {
+        .List { items } => {
+            let out = std.buf.new<std.json.Value>()
+            for i in 0..items.len() {
+                out.push(parse_group(items[i].clone()))
+            }
+            .List { items: out }
+        },
+        other => other,
+    }
+}
+
+priv fn parse_group(v: std.json.Value) -> std.json.Value {
+    match v.clone() {
+        .Object { keys, values } => {
+            let out_keys = std.buf.new<str>()
+            let out_values = std.buf.new<std.json.Value>()
+            for i in 0..keys.len() {
+                out_keys.push(keys[i].clone())
+                let value = values[i].clone()
+                if keys[i] == "items" {
+                    match value.clone() {
+                        .List { items } => {
+                            let rows = std.buf.new<std.json.Value>()
+                            for j in 0..items.len() {
+                                rows.push(parse_media_row(items[j].clone()))
+                            }
+                            value = .List { items: rows }
+                        },
+                        _ => (),
+                    }
+                }
+                out_values.push(value)
+            }
+            .Object { keys: out_keys, values: out_values }
+        },
+        other => other,
+    }
+}
+
+
+
+
+
+

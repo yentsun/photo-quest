@@ -1,0 +1,92 @@
+namespace photo_quest_capacitor
+
+/// One queued Android share item.
+pub struct ShareItem {
+    pub id: str
+    pub kind: str
+    pub uri: str
+    pub name: str,
+}
+
+/// Queue persisted as JSON in Android SharedPreferences.
+pub struct ShareQueue {
+    pub items: Vec<ShareItem>,
+}
+
+/// Parse the persisted pending-share queue.
+pub fn parse_share_queue(raw: str) -> ShareQueue {
+    let items = Vec.new<ShareItem>()
+    let v = std.json.decode_value_bytes(raw, 32) catch { _ => return ShareQueue { items } }
+    match val_list(v) {
+        .Some(list) => {
+            for entry in list {
+                match parse_share_item(entry) {
+                    .Some(item) => items.push(item),
+                    .None => (),
+                }
+            }
+        },
+        .None => (),
+    }
+    ShareQueue { items }
+}
+
+priv fn parse_share_item(v: std.json.Value) -> Option<ShareItem> {
+    let id = val_str(val_field(v.clone(), "id") ?? .Null) ?? return Option.None
+    let kind = val_str(val_field(v.clone(), "kind") ?? .Null) ?? "file"
+    let uri = val_str(val_field(v.clone(), "uri") ?? .Null) ?? ""
+    let name = val_str(val_field(v, "name") ?? .Null) ?? ""
+    Option.Some(ShareItem { id, kind, uri, name })
+}
+
+pub fn val_field(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    match v {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                if keys[i] == key { return .Some(values[i].clone()) }
+            }
+            .None
+        },
+        _ => .None,
+    }
+}
+
+pub fn val_str(v: std.json.Value) -> Option<str> {
+    match v {
+        .Str { value } => .Some(value.clone()),
+        _ => .None,
+    }
+}
+
+pub fn val_list(v: std.json.Value) -> Option<Vec<std.json.Value>> {
+    match v {
+        .List { items } => {
+            let out = Vec.with_capacity<std.json.Value>(items.len())
+            for i in 0..items.len() { out.push(items[i].clone()) }
+            .Some(out)
+        },
+        _ => .None,
+    }
+}
+
+/// Whether a shared MIME type or extension is accepted by the server upload.
+pub fn is_supported_mime(mime: str) -> bool {
+    mime.starts_with("image/") || mime.starts_with("video/") || mime == "text/plain"
+}
+
+pub fn is_supported_name(name: str) -> bool {
+    let ext = photo_quest_shared.path_extname(name)
+    photo_quest_shared.supported_extensions().contains(ext)
+}
+
+/// Remove one processed share item by id.
+pub fn remove_share(mut q: ShareQueue, id: str) {
+    for i in 0..q.items.len() {
+        if q.items[i].id == id {
+            let _ = q.items.remove(i) ?? return
+            return
+        }
+    }
+}
+
+

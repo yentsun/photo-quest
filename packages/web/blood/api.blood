@@ -1,0 +1,201 @@
+namespace photo_quest_web
+
+/// Route template lookup from the shared Blood route table.
+pub fn route_path(name: str) -> str {
+    for r in photo_quest_shared.api_routes() {
+        if r.0 == name { return r.1.clone() }
+    }
+    ""
+}
+
+pub fn substitute_id(route: str, id: i64) -> str {
+    let at = route.find(":id") ?? return route.clone()
+    let out = std.text.with_capacity(route.len() + 12)
+    out.push(route[0..at])
+    std.text.push_i64(mut out, id)
+    out.push(route[at + 3..route.len()])
+    out
+}
+
+pub fn encode_query(pairs: Vec<(str, str)>) -> str {
+    let out = ""
+    for p in pairs {
+        if p.1.len() == 0 { continue }
+        out.push(if out.len() == 0 { "?" } else { "&" })
+        std.url.encode_form(mut out, p.0)
+        out.push("=")
+        std.url.encode_form(mut out, p.1)
+    }
+    out
+}
+
+pub fn int_str(n: i64) -> str {
+    let s = ""
+    std.text.push_i64(mut s, n)
+    s
+}
+
+/// A resolved API response: `ok` false carries the server's error message.
+pub struct ApiReply {
+    pub ok: bool
+    pub message: str
+    pub body: str,
+}
+
+pub fn reply_text(resp: http.ClientResponse) -> str {
+    std.text.from_utf8_slice(resp.bytes()) ?? ""
+}
+
+/// Read a failed response's error message.
+pub fn error_message(resp: http.ClientResponse) -> str {
+    let text = reply_text(resp)
+    can_api_error(text) ?? "Photo Quest request failed (${resp.status})"
+}
+
+priv fn can_api_error(text: str) -> Option<str> {
+    let v = std.json.decode_value_bytes(text, 32) catch { _ => return .None }
+    let field = val_field(v, "error") ?? return .None
+    val_str(field)
+}
+
+/// Send one request to the Photo Quest API at `base` and report its body or error.
+pub fn request(
+    base: str,
+    method: str,
+    path: str,
+    query: Vec<(str, str)>,
+    body: Option<str>,
+) -> ApiReply needs { http.Client } {
+    let url = "${base}${path}${encode_query(query)}"
+    let req = match method {
+        "POST" => http.ClientRequest.post(url),
+        "PATCH" => http.ClientRequest.patch(url),
+        "PUT" => http.ClientRequest.put(url),
+        "DELETE" => http.ClientRequest.delete(url),
+        _ => http.ClientRequest.get(url),
+    }
+    let req = req.with_timeout(http.ClientTimeout { connect_ms: 8000, headers_ms: 15000, total_ms: 30000, idle_ms: 15000 })
+    let req = match body {
+        .Some(text) => req.with_json_body(text),
+        .None => req,
+    }
+    let resp = http.Client.execute(req) catch {
+        e => return ApiReply {
+            ok: false,
+            message: connection_error_message(e, base),
+            body: "",
+        },
+    }
+    let text = reply_text(resp)
+    if resp.status >= 200 && resp.status < 300 {
+        return ApiReply { ok: true, message: "", body: text }
+    }
+    ApiReply { ok: false, message: error_message(resp), body: text }
+}
+
+priv fn connection_error_message(err: http.ClientError, base: str) -> str {
+    let detail = match err {
+        .Request { method: _, url: _, kind } => match kind {
+            .Connect { detail } => "connection failed (${detail})",
+            .Dns { host: _, detail } => "DNS lookup failed (${detail})",
+            .Timeout { phase: _ } => "request timed out",
+            .Insecure => "cleartext HTTP refused",
+            .PrivateAddress { host: _, addr: _ } => "private address refused",
+            _ => "unreachable",
+        },
+        .Response { method: _, url: _, status: _, headers: _, body: _, kind: _ } => "bad response",
+    }
+    "Cannot reach Photo Quest at ${base}: ${detail}"
+}
+
+/// Check whether a base URL answers `/network` (server discovery probe).
+pub fn probe_server(base: str) -> bool needs { http.Client } {
+    let reply = request(base, "GET", route_path("network"), Vec.new<(str, str)>(), .None)
+    reply.ok
+}
+
+/// Build a media-list query from UI filters.
+pub fn media_query(
+    search: str,
+    tag: str,
+    media_type: str,
+    folder: str,
+    subtree: bool,
+    liked: bool,
+    sort: str,
+    from: str,
+    to: str,
+    limit: i64,
+    offset: i64,
+) -> Vec<(str, str)> {
+    let q = Vec.new<(str, str)>()
+    if search.len() > 0 { q.push(("search", search.clone())) }
+    if tag.len() > 0 { q.push(("tag", tag.clone())) }
+    if media_type.len() > 0 { q.push(("type", media_type.clone())) }
+    if folder.len() > 0 { q.push(("folder", folder.clone())) }
+    if subtree { q.push(("subtree", "1")) }
+    if liked { q.push(("liked", "1")) }
+    if sort.len() > 0 { q.push(("sort", sort.clone())) }
+    if from.len() > 0 { q.push(("from", from.clone())) }
+    if to.len() > 0 { q.push(("to", to.clone())) }
+    if limit > 0 { q.push(("limit", int_str(limit))) }
+    if offset > 0 { q.push(("offset", int_str(offset))) }
+    q
+}
+
+/// Listing rows from a `{ total, items }` reply.
+pub struct MediaList {
+    pub total: i64,
+    pub items: Vec<MediaItem>,
+}
+
+pub fn parse_media_list(body: str) -> MediaList {
+    let v = std.json.decode_value_bytes(body, 64) catch { _ => return MediaList { total: 0, items: Vec.new<MediaItem>() } }
+    let total = val_i64(val_field(v.clone(), "total") ?? .Null) ?? 0
+    let items = Vec.new<MediaItem>()
+    match val_field(v, "items") ?? .Null {
+        .List { items: rows } => {
+            for i in 0..rows.len() {
+                match media_from_json(rows[i].clone()) {
+                    .Some(m) => items.push(m),
+                    .None => (),
+                }
+            }
+        },
+        _ => (),
+    }
+    MediaList { total, items }
+}
+
+/// Build the JSON body for a tags update, trimming and deduplicating tags.
+pub fn tags_body(tags: Vec<str>) -> str {
+    let unique = Vec.new<str>()
+    for t in tags {
+        let trimmed = std.text.trim(t)
+        if trimmed.len() == 0 { continue }
+        if unique.contains(trimmed.clone()) { continue }
+        unique.push(trimmed.clone())
+    }
+    let b = std.bytes.Bytes.new()
+    b.push_str("{\"tags\":[")
+    for i in 0..unique.len() {
+        if i > 0 { b.push_byte(',') }
+        std.json.push_str(mut b, unique[i])
+    }
+    b.push_str("]}")
+    b.to_str() ?? "{\"tags\":[]}"
+}
+
+/// Build the JSON body for the scan endpoint.
+pub fn scan_body(path: str) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_str("{\"path\":")
+    std.json.push_str(mut b, path)
+    b.push_byte('}')
+    b.to_str() ?? "{}"
+}
+
+/// Format a like count with the singular/plural label.
+pub fn likes_label(count: i64) -> str {
+    if count == 1 { "1 like" } else { "${count} likes" }
+}

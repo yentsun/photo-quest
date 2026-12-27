@@ -1,0 +1,66 @@
+namespace photo_quest_desktop
+
+/// Desktop shell state for the `ui` window loop.
+@derive(Copy)
+pub struct ShellState {
+    pub server_ready: bool
+    pub launch_at_login: bool
+    pub quitting: bool,
+}
+
+@derive(Copy, Eq)
+pub enum ShellMsg {
+    Open
+    Quit
+    ToggleAutostart
+}
+
+fn draw(s: ShellState, mut v: ui.View<ShellMsg>) {
+    v.col("shell", ui.Box { gap: 8.0 }) { mut v =>
+        v.text("title", "Photo Quest", ui.StyleId.none())
+        v.text("status", if s.server_ready { "Server running" } else { "Starting server..." }, ui.StyleId.none())
+        v.button("open", "Open Photo Quest", ShellMsg.Open)
+        v.button("quit", "Quit", ShellMsg.Quit)
+    }
+}
+
+fn on(mut s: ShellState, move msg: ShellMsg, mut cmds: ui.Cmds<ShellMsg>) {
+    match move msg {
+        ShellMsg.Open => s.server_ready = true
+        ShellMsg.Quit => s.quitting = true
+        ShellMsg.ToggleAutostart => s.launch_at_login = !s.launch_at_login
+    }
+}
+
+/// Start the desktop shell: resolve paths, read config, wait for the server port,
+/// then open the window unless started minimized.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Stdio } {
+    let app_data = app_data_dir()
+    std.sys.Fs.create_dir(photo_quest_shared.path_join(app_data, "logs")) catch { _ => () }
+    let paths = Paths {
+        root_dir: app_data.clone(),
+        resource_dir: app_data.clone(),
+        settings: settings_path(app_data.clone()),
+        log: log_path(app_data.clone()),
+        app_data,
+    }
+    let ports = read_config(paths.root_dir.clone())
+    let setting = read_settings(paths.settings.clone())
+    let plan = launch_plan(paths, setting)
+    let ready = wait_for_port(ports.server_port, 120)
+    if !ready { return 1 }
+    if start_minimized() { return 0 }
+    let state = ShellState { server_ready: ready, launch_at_login: false, quitting: false }
+    provide { ui.WindowHost } {
+        ui.app.run("Photo Quest", 1280.0, 860.0, state, draw, on)
+    }
+}
+
+/// Test helper: run the shell window loop against the headless host.
+pub fn run_headless() -> u8 needs { ui.WindowHost } {
+    let state = ShellState { server_ready: true, launch_at_login: false, quitting: false }
+    provide { ui.WindowHost } {
+        ui.app.run("Photo Quest", 800.0, 600.0, state, draw, on)
+    }
+}
+

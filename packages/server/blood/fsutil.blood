@@ -1,0 +1,205 @@
+namespace photo_quest_server
+
+pub fn path_sep() -> str { photo_quest_shared.path_sep() }
+
+pub fn path_join(a: str, b: str) -> str { photo_quest_shared.path_join(a, b) }
+
+pub fn path_basename(p: str) -> str { photo_quest_shared.path_basename(p) }
+
+pub fn path_dirname(p: str) -> str { photo_quest_shared.path_dirname(p) }
+
+pub fn path_extname(p: str) -> str { photo_quest_shared.path_extname(p) }
+
+pub fn basename_without_ext(p: str) -> str { photo_quest_shared.basename_without_ext(p) }
+
+pub fn str_in(xs: Vec<str>, want: str) -> bool {
+    for x in xs {
+        if x == want { return true }
+    }
+    false
+}
+
+pub fn is_image_ext(ext: str) -> bool {
+    str_in(photo_quest_shared.image_extensions(), ext)
+}
+
+pub fn is_video_ext(ext: str) -> bool {
+    str_in(photo_quest_shared.video_extensions(), ext)
+}
+
+pub fn is_text_file(path: str) -> bool needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open(path, .Read) catch { std.sys.IoError { .. } => return false }
+    defer std.sys.Fs.close_quiet(move fd)
+    let bytes = std.bytes.Bytes.with_capacity(4096)
+    let n = std.sys.Fs.read_at(fd, 0, 4096, mut bytes) catch { std.sys.IoError { .. } => return false }
+    if n == 0 { return true }
+    let view = bytes.view_of()
+    for i in 0..view.len() {
+        if view[i] == 0 { return false }
+    }
+    try { std.bytes.validate_utf8(view)?; true } catch { std.Malformed { .. } => false }
+}
+
+pub fn is_mpeg_ts(path: str) -> bool needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open(path, .Read) catch { std.sys.IoError { .. } => return false }
+    defer std.sys.Fs.close_quiet(move fd)
+    let bytes = std.bytes.Bytes.with_capacity(188 * 8)
+    let n = std.sys.Fs.read_at(fd, 0, 188 * 8, mut bytes) catch { std.sys.IoError { .. } => return false }
+    if n < 188 { return false }
+    let view = bytes.view_of()
+    let sync = 0u64
+    let i = 0u64
+    while i + 188 <= view.len() {
+        if view[i] == 0x47 { sync += 1 } else { break }
+        i += 188
+    }
+    sync >= 2
+}
+
+pub fn is_media_file(path: str) -> bool needs { std.sys.Fs } {
+    let ext = path_extname(path)
+    if !str_in(photo_quest_shared.supported_extensions(), ext) { return false }
+    if ext == ".ts" && !is_mpeg_ts(path) && is_text_file(path) { return false }
+    true
+}
+
+pub fn file_exists(path: str) -> bool needs { std.sys.Fs } {
+    if path.len() == 0 { return false }
+    std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }
+}
+
+pub fn is_file(path: str) -> bool needs { std.sys.Fs } {
+    if path.len() == 0 { return false }
+    let st = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return false }
+    st.kind is .File
+}
+
+pub fn is_dir(path: str) -> bool needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return false }
+    st.kind is .Dir
+}
+
+pub fn file_size(path: str) -> u64 needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return 0 }
+    if !(st.kind is .File) { return 0 }
+    st.len
+}
+
+pub fn remove_file(path: str) -> bool needs { std.sys.Fs } {
+    if path.len() == 0 { return false }
+    let _ = std.sys.Fs.remove(path) catch { std.sys.IoError { .. } => return false }
+    true
+}
+
+pub fn push_2(mut s: str, n: u64) {
+    if n < 10 { s.push_byte('0') }
+    s.push_u64(n)
+}
+
+pub fn iso_from_parts(year: u64, month: u64, day: u64, hour: u64, minute: u64, second: u64) -> Option<str> {
+    if month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59 { return .None }
+    let days: Vec<u64> = [0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+    let max_day = if month == 2 && leap { 29 } else { days[month] }
+    if day > max_day { return .None }
+    let out = ""
+    out.push_u64(year)
+    out.push("-")
+    push_2(mut out, month)
+    out.push("-")
+    push_2(mut out, day)
+    out.push("T")
+    push_2(mut out, hour)
+    out.push(":")
+    push_2(mut out, minute)
+    out.push(":")
+    push_2(mut out, second)
+    out.push(".000Z")
+    .Some(out)
+}
+
+priv fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+priv fn digit_at(bytes: [u8], at: u64) -> u64 {
+    (bytes[at] - '0').to_u64()
+}
+
+/// Extract a timestamp from names such as IMG_20260813_172310724_BURST000.jpg.
+pub fn parse_filename_date(name: str) -> Option<str> {
+    let bytes: [u8] = name
+    if bytes.len() < 14 { return .None }
+    for i in 0..bytes.len() {
+        if i + 14 > bytes.len() { break }
+        if i > 0 && is_digit(bytes[i - 1]) { continue }
+        let y0 = digit_at(bytes, i)
+        let y1 = digit_at(bytes, i + 1)
+        if !(y0 == 1 || y0 == 2) || !(y1 == 9 || y1 == 0) { continue }
+        if !is_digit(bytes[i]) || !is_digit(bytes[i + 1]) || !is_digit(bytes[i + 2]) || !is_digit(bytes[i + 3])
+            || !is_digit(bytes[i + 4]) || !is_digit(bytes[i + 5]) || !is_digit(bytes[i + 6]) || !is_digit(bytes[i + 7]) { continue }
+        let j = i + 8
+        let t0 = if j < bytes.len() && (bytes[j] == '_' || bytes[j] == ' ' || bytes[j] == '-') { j + 1 } else { j }
+        if t0 + 6 > bytes.len() { continue }
+        if !is_digit(bytes[t0]) || !is_digit(bytes[t0 + 1]) || !is_digit(bytes[t0 + 2])
+            || !is_digit(bytes[t0 + 3]) || !is_digit(bytes[t0 + 4]) || !is_digit(bytes[t0 + 5]) { continue }
+        let year = y0 * 1000 + y1 * 100 + digit_at(bytes, i + 2) * 10 + digit_at(bytes, i + 3)
+        let month = digit_at(bytes, i + 4) * 10 + digit_at(bytes, i + 5)
+        let day = digit_at(bytes, i + 6) * 10 + digit_at(bytes, i + 7)
+        let hour = digit_at(bytes, t0) * 10 + digit_at(bytes, t0 + 1)
+        let minute = digit_at(bytes, t0 + 2) * 10 + digit_at(bytes, t0 + 3)
+        let second = digit_at(bytes, t0 + 4) * 10 + digit_at(bytes, t0 + 5)
+        if iso_from_parts(year, month, day, hour, minute, second) is .Some(iso) {
+            return .Some(iso)
+        }
+    }
+    .None
+}
+
+pub fn iso_from_unix_seconds(db: u64, secs: i64) -> Option<str> needs { Sqlite } {
+    let params: Vec<SqlParam> = [SqlParam.Int(secs)]
+    let rows = query_rows(db, "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', ?, 'unixepoch')", params.view_of()) catch {
+        DbError { .. } => return .None,
+    }
+    if rows.len() == 0 { return .None }
+    let s = rows[0].opt_text(0)
+    match s { .Some(v) => .Some(v), .None => .None }
+}
+
+pub fn capture_date(db: u64, path: str, mtime_ns: i64) -> str needs { Sqlite, std.sys.Fs } {
+    match parse_filename_date(path_basename(path)) {
+        .Some(iso) => return iso,
+        .None => (),
+    }
+    let secs = mtime_ns / 1_000_000_000
+    iso_from_unix_seconds(db, secs) ?? "1970-01-01T00:00:00.000Z"
+}
+
+pub fn file_mtime_ns(path: str) -> i64 needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return 0 }
+    st.modified.ns
+}
+
+/// Walk a directory tree and collect media file paths, excluding hidden/system files.
+pub fn walk_media(dir: str, mut out: Vec<str>) needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return }
+    for e in entries {
+        if e.hidden { continue }
+        let full = path_join(dir, e.name)
+        match e.kind {
+            .Dir => walk_media(full, mut out),
+            .File => {
+                if is_media_file(full) {
+                    out.push(full)
+                }
+            },
+            _ => (),
+        }
+    }
+}
+
+pub fn count_media_files(dir: str) -> u64 needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    walk_media(dir, mut out)
+    out.len()
+}
+
+

@@ -1,0 +1,6 @@
+Package {
+    name: "photo_quest_cli"
+    version: "1.0.0"
+    entry: "photo_quest_cli.main"
+    caps: [.Env, .Fs, .Process, .Stdio]
+}

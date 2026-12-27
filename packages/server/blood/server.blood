@@ -1,0 +1,781 @@
+namespace photo_quest_server
+
+priv const R_MEDIA: u32 = 1
+priv const R_MEDIA_ID: u32 = 2
+priv const R_MEDIA_DELETE: u32 = 3
+priv const R_MEDIA_LIKE: u32 = 4
+priv const R_MEDIA_LIKES: u32 = 5
+priv const R_MEDIA_TAGS: u32 = 6
+priv const R_MEDIA_EFFECT: u32 = 7
+priv const R_MEDIA_THUMB: u32 = 8
+priv const R_MEDIA_DUPS: u32 = 9
+priv const R_MEDIA_OPEN: u32 = 10
+priv const R_MEDIA_SCAN: u32 = 11
+priv const R_OPEN_FOLDER: u32 = 12
+priv const R_MEDIA_ADD: u32 = 13
+priv const R_FOLDERS: u32 = 14
+priv const R_FOLDER_PATCH: u32 = 15
+priv const R_FOLDER_DELETE: u32 = 16
+priv const R_STREAM: u32 = 17
+priv const R_IMAGE: u32 = 18
+priv const R_TAGS: u32 = 19
+priv const R_JOBS: u32 = 20
+priv const R_JOBS_PAUSE: u32 = 21
+priv const R_JOBS_RESUME: u32 = 22
+priv const R_JOB_CANCEL: u32 = 23
+priv const R_JOB_RETRY: u32 = 24
+priv const R_NETWORK: u32 = 25
+priv const R_STORAGE: u32 = 26
+priv const R_STORAGE_BACKUP: u32 = 27
+priv const R_STORAGE_MANIFEST: u32 = 28
+priv const R_LIBRARY_PICK: u32 = 29
+priv const R_LIBRARY_CONNECT: u32 = 30
+priv const R_LIBRARY: u32 = 31
+priv const R_DUPLICATES: u32 = 32
+priv const R_DUPES_MERGE: u32 = 33
+priv const R_DUPES_DELETE: u32 = 34
+priv const R_FAILED: u32 = 35
+priv const R_FAILED_REPAIR: u32 = 36
+priv const R_SCANS: u32 = 37
+priv const R_SCAN_CANCEL: u32 = 38
+priv const R_MEDIA_TRANSCODE: u32 = 39
+priv const R_MEDIA_TITLE: u32 = 40
+priv const R_MEDIA_STATUS: u32 = 41
+priv const R_MEDIA_CHECK: u32 = 42
+priv const R_MEDIA_UPLOAD: u32 = 43
+priv const R_JOB_EVENTS: u32 = 44
+
+priv fn query_of(req: http.Request) -> Vec<(str, str)> {
+    let raw = req.query()
+    if raw.len() == 0 { return [] }
+    let text = std.text.from_utf8_slice(raw) ?? ""
+    if text.len() == 0 { return [] }
+    http.parse_query_pairs(text) catch { e => { dbg("invalid query string: $e"); [] } }
+}
+
+priv fn param_i64(req: http.Request, idx: u64) -> Option<i64> {
+    let s = req.param(idx) ?? return .None
+    let parsed = std.num.parse_i64(s) catch {
+        std.Malformed { .. } => return .None,
+        std.Overflow { .. } => return .None,
+    }
+    Option.Some(parsed)
+}
+
+priv fn json_outcome(move res: ApiResult) -> http.Outcome {
+    let status = res.status
+    let body = res.body
+    let r = http.Response.text(status, move body).with_content_type("application/json")
+    http.Outcome.Reply(move r)
+}
+
+priv fn web_dir() -> str needs { std.sys.Env } {
+    std.sys.Env.var("PHOTO_QUEST_WEB_DIR") ?? "../web/dist"
+}
+
+priv fn mime_for(ext: str) -> str {
+    if ext == ".html" { return "text/html" }
+    if ext == ".js" { return "application/javascript" }
+    if ext == ".css" { return "text/css" }
+    if ext == ".json" { return "application/json" }
+    if ext == ".png" { return "image/png" }
+    if ext == ".ico" { return "image/x-icon" }
+    if ext == ".svg" { return "image/svg+xml" }
+    if ext == ".webmanifest" { return "application/manifest+json" }
+    "application/octet-stream"
+}
+
+priv fn serve_static(pathname: str) -> Option<http.Response> needs { std.sys.Fs, std.sys.Env } {
+    let base = web_dir()
+    let rel = pathname.clone()
+    if rel.starts_with("/") { rel = rel[1..rel.len()].clone() }
+    let file = path_join(base, rel)
+    if path_extname(file).len() == 0 { file = path_join(base, "index.html") }
+    if !is_file(file) { return .None }
+    let bytes = std.sys.Fs.read(file) catch { std.sys.IoError { .. } => return .None }
+    let ct = mime_for(path_extname(file))
+    let r = http.Response.bytes(200u16, bytes).with_content_type(ct)
+    Option.Some(r)
+}
+
+pub fn normalize_effect_field(body: Option<std.json.Value>) -> Option<Option<str>> {
+    let raw: Option<std.json.Value> = match body {
+        .Some(v) => match val_field(v, "effectConfig") { .Some(f) => Option.Some(f), .None => Option.None },
+        .None => Option.None,
+    }
+    let cfg = match raw {
+        .None => return Option.Some(Option.None),
+        .Some(v) => {
+            if val_is_null(v) { return Option.Some(Option.None) }
+            v
+        },
+    }
+    let typ: Option<str> = match val_field(cfg.clone(), "type") { .Some(v) => val_str(v), .None => Option.None }
+    let t = match typ { .Some(s) => s, .None => return Option.None }
+    if t != "rays" && t != "arrows" && t != "hearts" { return Option.None }
+    let center = match val_field(cfg.clone(), "center") { .Some(c) => c, .None => return Option.None }
+    let xv: Option<f64> = match val_field(center.clone(), "x") { .Some(v) => val_f64(v), .None => Option.None }
+    let yv: Option<f64> = match val_field(center.clone(), "y") { .Some(v) => val_f64(v), .None => Option.None }
+    let rv: Option<f64> = match val_field(cfg.clone(), "radius") { .Some(v) => val_f64(v), .None => Option.None }
+    let x = match xv { .Some(n) => n, .None => return Option.None }
+    let y = match yv { .Some(n) => n, .None => return Option.None }
+    let rad = match rv { .Some(n) => n, .None => return Option.None }
+    let def_count = if t == "arrows" { 8 } else if t == "hearts" { 6 } else { 12 }
+    let min_count = if t == "arrows" { 3 } else if t == "hearts" { 3 } else { 4 }
+    let max_count = if t == "arrows" { 16 } else if t == "hearts" { 14 } else { 24 }
+    let count = def_count
+    match val_field(cfg.clone(), "count") {
+        .Some(v) => {
+            match val_f64(v) {
+                .Some(n) => {
+                    let rounded = n.round().to_i64()
+                    count = if rounded < min_count { min_count } else if rounded > max_count { max_count } else { rounded }
+                },
+                .None => (),
+            }
+        },
+        .None => (),
+    }
+    let cx = clamp01(x)
+    let cy = clamp01(y)
+    let cr = if rad < 0.02 { 0.02 } else if rad > 0.75 { 0.75 } else { rad }
+    let b = std.bytes.Bytes.new()
+    b.push_byte('{')
+    jq_key(mut b, "type")
+    jq_str(mut b, t)
+    b.push_str(",\"center\":{\"x\":")
+    jq_f64(mut b, cx)
+    b.push_str(",\"y\":")
+    jq_f64(mut b, cy)
+    b.push_str("},\"radius\":")
+    jq_f64(mut b, cr)
+    b.push_str(",\"count\":")
+    jq_int(mut b, count)
+    b.push_byte('}')
+    Option.Some(Option.Some(b.to_str() ?? "{}"))
+}
+
+priv fn clamp01(n: f64) -> f64 {
+    if n < 0.0 { 0.0 } else if n > 1.0 { 1.0 } else { n }
+}
+
+priv fn file_content_type(ext: str) -> str {
+    if ext == ".mp4" { return "video/mp4" }
+    if ext == ".webm" { return "video/webm" }
+    if ext == ".mkv" { return "video/x-matroska" }
+    if ext == ".avi" { return "video/x-msvideo" }
+    if ext == ".mov" { return "video/quicktime" }
+    if ext == ".jpg" || ext == ".jpeg" || ext == ".heic" || ext == ".jfif" { return "image/jpeg" }
+    if ext == ".png" { return "image/png" }
+    if ext == ".gif" { return "image/gif" }
+    if ext == ".webp" { return "image/webp" }
+    if ext == ".bmp" { return "image/bmp" }
+    "application/octet-stream"
+}
+
+priv fn serve_file_with_range(db: u64, id: i64, range: Option<str>, transcoded: bool) -> http.Outcome needs { Sqlite, std.sys.Fs } {
+    let media = get_media_row(db, id) catch { DbError { msg } => return json_outcome(api_err(500u16, msg)) }
+    let m = match media { .Some(m) => m, .None => return json_outcome(api_err(404u16, "Media not found")) }
+    let file_path = if transcoded {
+        match m.transcoded_path {
+            .Some(tp) => if is_file(tp) { tp } else { m.path.clone() },
+            .None => m.path.clone(),
+        }
+    } else {
+        m.path.clone()
+    }
+    if !is_file(file_path) { return json_outcome(api_err(404u16, "File not found on disk")) }
+    let size = file_size(file_path).to_i64()
+    let ct = file_content_type(path_extname(file_path))
+    match range {
+        .Some(header) => {
+            let spec = header.replace("bytes=", "")
+            let dash = spec.find("-") catch { std.NotFound { .. } => return json_outcome(api_err(416u16, "Invalid range")) }
+            let start_s = spec[0..dash]
+            let end_s = spec[dash + 1..spec.len()]
+            let start = std.num.parse_i64(start_s) catch {
+                std.Malformed { .. } => return json_outcome(api_err(416u16, "Invalid range")),
+                std.Overflow { .. } => return json_outcome(api_err(416u16, "Invalid range")),
+            }
+            let end = if end_s.len() == 0 {
+                size - 1
+            } else {
+                std.num.parse_i64(end_s) catch {
+                    std.Malformed { .. } => size - 1,
+                    std.Overflow { .. } => size - 1,
+                }
+            }
+            if start < 0 || start >= size || end >= size || start > end {
+                let r = http.Response.empty(416u16)
+                    .with_header("Content-Range", "bytes */${size}")
+                return http.Outcome.Reply(move r)
+            }
+            let bytes = std.sys.Fs.read(file_path) catch { std.sys.IoError { .. } => return json_outcome(api_err(500u16, "Read error")) }
+            let view: [u8] = bytes
+            let chunk = std.slice.to_vec(view[start.to_u64()..(end + 1).to_u64()])
+            let r = http.Response.bytes(206u16, chunk)
+                .with_content_type(ct)
+                .with_header("Content-Range", "bytes ${start}-${end}/${size}")
+                .with_header("Accept-Ranges", "bytes")
+            http.Outcome.Reply(move r)
+        },
+        .None => {
+            let bytes = std.sys.Fs.read(file_path) catch { std.sys.IoError { .. } => return json_outcome(api_err(500u16, "Read error")) }
+            let r = http.Response.bytes(200u16, bytes)
+                .with_content_type(ct)
+                .with_header("Accept-Ranges", "bytes")
+            http.Outcome.Reply(move r)
+        },
+    }
+}
+
+pub fn sanitize_file_name(raw: str) -> str {
+    let base = path_basename(raw.replace("\\", "/"))
+    let out = ""
+    for c in base.chars() {
+        let bad = c < 32 || c == '<' || c == '>' || c == ':' || c == '"' || c == '/' || c == '\\' || c == '|' || c == '?' || c == '*'
+        if bad { out.push("_") } else { std.text.push_scalar(mut out, c) }
+    }
+    out.trim()
+}
+
+priv fn sanitize_all(v: str) -> str {
+    let out = ""
+    for c in v.chars() {
+        if c >= ' ' && c != '"' && c != '\\' { std.text.push_scalar(mut out, c) }
+    }
+    out
+}
+
+priv fn unique_upload_path(dir: str, name: str) -> str needs { std.sys.Fs } {
+    let candidate = path_join(dir, name)
+    if !file_exists(candidate) { return candidate }
+    let ext = path_extname(name)
+    let stem = if ext.len() > 0 { name[0..name.len() - ext.len()].clone() } else { name.clone() }
+    let counter = 1u64
+    let path = candidate
+    while file_exists(path) && counter < 100000 {
+        path = path_join(dir, "${stem} (${counter})${ext}")
+        counter += 1
+    }
+    path
+}
+
+pub fn upload_dir() -> str needs { std.sys.Env } {
+    match std.sys.Env.var("UPLOAD_DIR") {
+        .Some(d) => d,
+        .None => {
+            let home = std.sys.Env.var("USERPROFILE") ?? (std.sys.Env.var("HOME") ?? ".")
+            path_join(path_join(home, "PhotoQuest"), "Uploads")
+        },
+    }
+}
+
+layer Server(db: u64, db_path: str, port: u16): http.Exchange needs { Sqlite, http.SseHub, std.sys.Fs, std.sys.Env } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(http.Method.Get, "/media", R_MEDIA)?
+        b.add(http.Method.Get, "/media/{id}", R_MEDIA_ID)?
+        b.add(http.Method.Delete, "/media/{id}", R_MEDIA_DELETE)?
+        b.add(http.Method.Patch, "/media/{id}/like", R_MEDIA_LIKE)?
+        b.add(http.Method.Delete, "/media/{id}/likes", R_MEDIA_LIKES)?
+        b.add(http.Method.Patch, "/media/{id}/tags", R_MEDIA_TAGS)?
+        b.add(http.Method.Patch, "/media/{id}/effect", R_MEDIA_EFFECT)?
+        b.add(http.Method.Patch, "/media/{id}/thumbnail", R_MEDIA_THUMB)?
+        b.add(http.Method.Get, "/media/{id}/duplicates", R_MEDIA_DUPS)?
+        b.add(http.Method.Post, "/media/{id}/open", R_MEDIA_OPEN)?
+        b.add(http.Method.Post, "/media/scan", R_MEDIA_SCAN)?
+        b.add(http.Method.Post, "/open-folder", R_OPEN_FOLDER)?
+        b.add(http.Method.Post, "/media/add", R_MEDIA_ADD)?
+        b.add(http.Method.Get, "/folders", R_FOLDERS)?
+        b.add(http.Method.Patch, "/folders/{id}", R_FOLDER_PATCH)?
+        b.add(http.Method.Delete, "/media/folder/{id}", R_FOLDER_DELETE)?
+        b.add(http.Method.Get, "/stream/{id}", R_STREAM)?
+        b.add(http.Method.Get, "/image/{id}", R_IMAGE)?
+        b.add(http.Method.Get, "/tags", R_TAGS)?
+        b.add(http.Method.Get, "/jobs", R_JOBS)?
+        b.add(http.Method.Post, "/jobs/pause", R_JOBS_PAUSE)?
+        b.add(http.Method.Post, "/jobs/resume", R_JOBS_RESUME)?
+        b.add(http.Method.Post, "/jobs/{id}/cancel", R_JOB_CANCEL)?
+        b.add(http.Method.Post, "/jobs/{id}/retry", R_JOB_RETRY)?
+        b.add(http.Method.Get, "/network", R_NETWORK)?
+        b.add(http.Method.Get, "/storage", R_STORAGE)?
+        b.add(http.Method.Get, "/storage/backup", R_STORAGE_BACKUP)?
+        b.add(http.Method.Get, "/storage/manifest", R_STORAGE_MANIFEST)?
+        b.add(http.Method.Post, "/library/pick", R_LIBRARY_PICK)?
+        b.add(http.Method.Post, "/library/connect", R_LIBRARY_CONNECT)?
+        b.add(http.Method.Get, "/library", R_LIBRARY)?
+        b.add(http.Method.Get, "/duplicates", R_DUPLICATES)?
+        b.add(http.Method.Post, "/duplicates/merge", R_DUPES_MERGE)?
+        b.add(http.Method.Post, "/duplicates/delete", R_DUPES_DELETE)?
+        b.add(http.Method.Get, "/failed", R_FAILED)?
+        b.add(http.Method.Post, "/failed/repair", R_FAILED_REPAIR)?
+        b.add(http.Method.Get, "/scans", R_SCANS)?
+        b.add(http.Method.Post, "/scans/{id}/cancel", R_SCAN_CANCEL)?
+        b.add(http.Method.Post, "/media/{id}/transcode", R_MEDIA_TRANSCODE)?
+        b.add(http.Method.Patch, "/media/{id}/title", R_MEDIA_TITLE)?
+        b.add(http.Method.Get, "/media/{id}/status", R_MEDIA_STATUS)?
+        b.add(http.Method.Post, "/media/check-path", R_MEDIA_CHECK)?
+        b.add(http.Method.Post, "/media/upload", R_MEDIA_UPLOAD)?
+        b.add_stream(http.Method.Get, "/jobs/events", R_JOB_EVENTS)?
+    }
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, body: http.CompletedBody) -> http.Outcome {
+        if req.method() is http.Method.Options {
+            return http.Outcome.Reply(http.Response.empty(204u16))
+        }
+        if req.method() is http.Method.Get {
+            let fetch_mode = req.header("sec-fetch-mode") ?? ""
+            let accept = req.header("accept") ?? ""
+            if fetch_mode == "navigate" || accept.contains("text/html") {
+                let path_text = std.text.from_utf8_slice(req.path()) ?? ""
+                if serve_static(path_text) is .Some(res) {
+                    return http.Outcome.Reply(move res)
+                }
+            }
+        }
+        if http.unmatched_response(req) is .Some(res) {
+            if req.method() is http.Method.Get {
+                let path_text = std.text.from_utf8_slice(req.path()) ?? ""
+                if serve_static(path_text) is .Some(static_res) {
+                    return http.Outcome.Reply(move static_res)
+                }
+            }
+            return http.Outcome.Reply(move res)
+        }
+        let q = query_of(req)
+        let raw_body = req.body_bytes()
+        let parsed_body = parse_json_body(raw_body)
+        match req.route_id {
+            R_MEDIA => {
+                if q_get(q, "ids") == .Some("1") { return json_outcome(list_media_ids_json(db)) }
+                json_outcome(list_media_json(db, q))
+            },
+            R_MEDIA_ID => {
+                let id = param_i64(req, 0) ?? return json_outcome(api_err(400u16, "Media not found"))
+                json_outcome(get_media_json(db, id))
+            },
+            R_MEDIA_DELETE => {
+                let id = param_i64(req, 0) ?? return json_outcome(api_err(404u16, "Media not found"))
+                json_outcome(remove_media(db, id))
+            },
+            R_MEDIA_LIKE => {
+                let id = param_i64(req, 0) ?? return json_outcome(api_err(404u16, "Media not found"))
+                let count = q_int(q, "count") ?? 1
+                json_outcome(like_media(db, id, count))
+            },
+            R_MEDIA_LIKES => {
+                let id = param_i64(req, 0) ?? return json_outcome(api_err(404u16, "Media not found"))
+                json_outcome(reset_likes(db, id))
+            },
+            R_MEDIA_TAGS => {
+                let id = param_i64(req, 0) ?? return json_outcome(api_err(404u16, "Media not found"))
+                match parsed_body {
+                    .None => json_outcome(api_err(400u16, "Invalid JSON")),
+                    .Some(_) => {
+                        let list = body_list(parsed_body.clone(), "tags")
+                        match list {
+                            .None => json_outcome(api_err(400u16, "tags must be an array")),
+                            .Some(items) => {
+                                let tags: Vec<str> = []
+                                for v in items {
+                                    match val_str(v) {
+                                        .Some(s) => {
+                                            let clean = s.trim()
+                                            if clean.len() > 0 { tags.push(clean) }
+                                        },
+                                        .None => (),
+                                    }
+                                }
+                                json_outcome(update_tags(db, id, tags))
+                            },
+                        }
+                    },
+                }
+            },
+            R_MEDIA_EFFECT => {
+                let id = param_i64(req, 0) ?? return json_outcome(api_err(404u16, "Media not found"))
+                match normalize_effect_field(parsed_body) {
+                    .None => json_outcome(api_err(400u16, "Invalid effect config")),
+                    .Some(cfg) => json_outcome(update_effect(db, id, cfg)),
+                }
+            },
+            R_MEDIA_THUMB => {
+                let id = param_i64(req, 0) ?? return json_outcome(api_err(404u16, "Media not found"))
+                let time_val: Option<f64> = match parsed_body { .Some(v) => match val_field(v, "thumbnailTime") { .Some(f) => val_f64(f), .None => Option.None }, .None => Option.None }
+                match time_val {
+                    .Some(t) => if t < 0.0 { json_outcome(api_err(400u16, "Invalid thumbnail time")) } else { json_outcome(update_thumbnail(db, id, t)) },
+                    .None => json_outcome(api_err(400u16, "Invalid thumbnail time")),
+                }
+            },
+            R_MEDIA_DUPS => {
+                let id = param_i64(req, 0) ?? return json_outcome(api_err(404u16, "Media not found"))
+                json_outcome(get_media_duplicates_json(db, id))
+            },
+            R_MEDIA_OPEN => {
+                let id = param_i64(req, 0) ?? return json_outcome(api_err(404u16, "Media not found"))
+                let media = get_media_row(db, id) catch { DbError { msg } => return json_outcome(api_err(500u16, msg)) }
+                match media {
+                    .None => json_outcome(api_err(404u16, "Media not found")),
+                    .Some(m) => {
+                        let file_path = match m.transcoded_path { .Some(tp) => if is_file(tp) { tp } else { m.path.clone() }, .None => m.path.clone() }
+                        let ok = open_with_default_app(file_path)
+                        if ok { json_outcome(api_ok("{\"ok\":true}")) } else { json_outcome(api_err(500u16, "Could not open file")) }
+                    },
+                }
+            },
+            R_MEDIA_SCAN => {
+                match body_str(parsed_body, "path") {
+                    .Some(path) => json_outcome(scan_dir(db, path)),
+                    .None => json_outcome(api_err(400u16, "Missing \"path\" in request body")),
+                }
+            },
+            R_OPEN_FOLDER => json_outcome(api_err(500u16, "Could not open folder dialog")),
+            R_MEDIA_ADD => json_outcome(media_add(db, parsed_body)),
+            R_FOLDERS => json_outcome(folders_json(db, q)),
+            R_FOLDER_PATCH => {
+                let id = param_i64(req, 0) ?? return json_outcome(api_err(404u16, "Folder not found"))
+                json_outcome(patch_folder(db, id, parsed_body))
+            },
+            R_FOLDER_DELETE => {
+                let id = param_i64(req, 0) ?? return json_outcome(api_err(404u16, "Folder not found"))
+                json_outcome(remove_folder(db, id))
+            },
+            R_STREAM => {
+                let id = param_i64(req, 0) ?? return json_outcome(api_err(404u16, "Media not found"))
+                let range = req.header("range")
+                serve_file_with_range(db, id, range, true)
+            },
+            R_IMAGE => {
+                let id = param_i64(req, 0) ?? return json_outcome(api_err(404u16, "Media not found"))
+                let media = get_media_row(db, id) catch { DbError { msg } => return json_outcome(api_err(500u16, msg)) }
+                match media {
+                    .None => json_outcome(api_err(404u16, "Media not found")),
+                    .Some(m) => {
+                        if m.media_type != "image" { return json_outcome(api_err(400u16, "Not an image")) }
+                        if !is_file(m.path) { return json_outcome(api_err(404u16, "File not found on disk")) }
+                        let bytes = std.sys.Fs.read(m.path) catch { std.sys.IoError { .. } => return json_outcome(api_err(500u16, "Read error")) }
+                        let ct = file_content_type(path_extname(m.path))
+                        let r = http.Response.bytes(200u16, bytes).with_content_type(ct).with_header("Cache-Control", "public, max-age=31536000")
+                        http.Outcome.Reply(move r)
+                    },
+                }
+            },
+            R_TAGS => json_outcome(list_tags_json(db)),
+            R_JOBS => json_outcome(jobs_json(db)),
+            R_JOBS_PAUSE => {
+                let res = pause_jobs(db)
+                if res.status == 200u16 { publish_transcode_paused() }
+                json_outcome(res)
+            },
+            R_JOBS_RESUME => {
+                let res = resume_jobs(db)
+                if res.status == 200u16 { publish_transcode_resumed() }
+                json_outcome(res)
+            },
+            R_JOB_CANCEL => {
+                let id = param_i64(req, 0) ?? return json_outcome(api_err(404u16, "Job not found"))
+                let media_id = job_media_id(db, id)
+                let res = cancel_job(db, id)
+                if res.status == 200u16 {
+                    match media_id { .Some(mid) => publish_transcode_cancelled(mid, id), .None => () }
+                }
+                json_outcome(res)
+            },
+            R_JOB_RETRY => {
+                let id = param_i64(req, 0) ?? return json_outcome(api_err(404u16, "Job not found"))
+                let media_id = job_media_id(db, id)
+                let res = retry_job(db, id)
+                if res.status == 200u16 {
+                    match media_id { .Some(mid) => publish_transcode_queued(mid, id), .None => () }
+                }
+                json_outcome(res)
+            },
+            R_JOB_EVENTS => {
+                let _ = http.SseHub.subscribe(meta.conn_id, "jobs")
+                http.Outcome.Sse { head: http.ResponseHead.sse() }
+            },
+            R_NETWORK => json_outcome(network_json(port)),
+            R_STORAGE => json_outcome(storage_json(db, db_path)),
+            R_STORAGE_BACKUP => {
+                let tmp_dir = std.sys.Env.var("TEMP") ?? (std.sys.Env.var("TMPDIR") ?? ".")
+                let snapshot = path_join(tmp_dir, "photo-quest-backup-${std.sync.next_unique_id()}.db")
+                if !write_db_snapshot(db, snapshot) {
+                    return json_outcome(api_err(500u16, "Could not create a database backup"))
+                }
+                let bytes = std.sys.Fs.read(snapshot) catch { std.sys.IoError { .. } => {
+                    remove_file(snapshot)
+                    return json_outcome(api_err(500u16, "Could not create a database backup"))
+                } }
+                remove_file(snapshot)
+                let r = http.Response.bytes(200u16, bytes)
+                    .with_content_type("application/octet-stream")
+                    .with_header("Content-Disposition", "attachment; filename=\"photo-quest-backup.db\"")
+                http.Outcome.Reply(move r)
+            },
+            R_STORAGE_MANIFEST => {
+                let format = if q_get(q, "format") == .Some("json") { "json" } else { "csv" }
+                let res = manifest_json(db, format)
+                let ct = if format == "json" { "application/json; charset=utf-8" } else { "text/csv; charset=utf-8" }
+                let r = http.Response.text(res.status, res.body)
+                    .with_content_type(ct)
+                    .with_header("Content-Disposition", "attachment; filename=\"photo-quest-manifest.${format}\"")
+                http.Outcome.Reply(move r)
+            },
+            R_LIBRARY_PICK => json_outcome(api_ok("{\"cancelled\":true}")),
+            R_LIBRARY_CONNECT => {
+                match body_str(parsed_body, "path") {
+                    .Some(path) => {
+                        if !file_exists(path) { return json_outcome(api_err(400u16, "File not found")) }
+                        match std.sys.Env.var("SETTINGS_PATH") {
+                            .None => json_outcome(api_err(500u16, "Settings path not configured")),
+                            .Some(settings_path) => {
+                                let out = std.bytes.Bytes.new()
+                                out.push_str("{\"libraryPath\":")
+                                jq_str(mut out, path)
+                                out.push_byte('}')
+                                std.sys.Fs.write(settings_path, std.bytes.of_str(out.to_str() ?? "{}")) catch {
+                                    std.sys.IoError { .. } => return json_outcome(api_err(500u16, "Could not save settings")),
+                                }
+                                json_outcome(api_ok("{\"ok\":true}"))
+                            },
+                        }
+                    },
+                    .None => json_outcome(api_err(400u16, "path is required")),
+                }
+            },
+            R_LIBRARY => json_outcome(library_json(db, db_path)),
+            R_DUPLICATES => {
+                let count_only = q_get(q, "count") == .Some("1")
+                json_outcome(list_duplicates_json(db, count_only, q_int(q, "limit"), q_int(q, "offset")))
+            },
+            R_DUPES_MERGE => {
+                let ids = body_ids(parsed_body.clone(), "ids")
+                match ids {
+                    .None => json_outcome(api_err(400u16, "ids are required")),
+                    .Some(list) => {
+                        let keep_id: Option<i64> = match parsed_body { .Some(v) => match val_field(v, "keepId") { .Some(f) => val_i64(f), .None => Option.None }, .None => Option.None }
+                        json_outcome(merge_duplicates(db, list, keep_id))
+                    },
+                }
+            },
+            R_DUPES_DELETE => {
+                let ids = body_ids(parsed_body.clone(), "ids")
+                match ids {
+                    .None => json_outcome(api_err(400u16, "ids are required")),
+                    .Some(list) => json_outcome(delete_duplicates(db, list)),
+                }
+            },
+            R_FAILED => json_outcome(list_failed_json(db, q)),
+            R_FAILED_REPAIR => {
+                let all = body_bool(parsed_body.clone(), "all")
+                let force = body_bool(parsed_body.clone(), "force")
+                let ids = body_ids(parsed_body.clone(), "ids")
+                if !all && ids is .None { return json_outcome(api_err(400u16, "ids or all is required")) }
+                json_outcome(repair_failed(db, ids, all, force))
+            },
+            R_SCANS => json_outcome(scans_json(db, q)),
+            R_SCAN_CANCEL => {
+                let id = param_i64(req, 0) ?? return json_outcome(api_err(404u16, "Scan not found"))
+                json_outcome(cancel_scan(db, id))
+            },
+            R_MEDIA_TRANSCODE => {
+                let id = param_i64(req, 0) ?? return json_outcome(api_err(400u16, "Media not found"))
+                match transcode_now(db, id) {
+                    .Some(job_id) => publish_transcode_queued(id, job_id),
+                    .None => (),
+                }
+                http.Outcome.Reply(http.Response.empty(204u16))
+            },
+            R_MEDIA_TITLE => {
+                let id = param_i64(req, 0) ?? return json_outcome(api_err(404u16, "Media not found"))
+                match body_str(parsed_body, "title") {
+                    .Some(t) => {
+                        if t.trim().len() == 0 { return json_outcome(api_err(400u16, "Title is required")) }
+                        json_outcome(rename_media(db, id, t))
+                    },
+                    .None => json_outcome(api_err(400u16, "Title is required")),
+                }
+            },
+            R_MEDIA_STATUS => {
+                let id = param_i64(req, 0) ?? return json_outcome(api_err(404u16, "Media not found"))
+                json_outcome(media_status_json(db, id))
+            },
+            R_MEDIA_CHECK => {
+                match body_str(parsed_body, "path") {
+                    .Some(path) => json_outcome(check_path_json(db, path)),
+                    .None => json_outcome(api_err(400u16, "Missing path")),
+                }
+            },
+            R_MEDIA_UPLOAD => handle_upload(db, req, parsed_body, raw_body),
+            _ => json_outcome(api_err(404u16, "Not found")),
+        }
+    }
+
+    fn on_send(meta: http.RequestMeta, mut head: http.ResponseHead) {
+        let _ = try head.headers.set("Access-Control-Allow-Origin", "*")
+        let _ = try head.headers.set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+        let _ = try head.headers.set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+    }
+}
+
+priv fn body_ids(body: Option<std.json.Value>, key: str) -> Option<Vec<i64>> {
+    match body_list(body, key) {
+        .None => Option.None,
+        .Some(items) => {
+            let out: Vec<i64> = []
+            for v in items {
+                match val_i64(v) { .Some(n) => out.push(n), .None => () }
+            }
+            Option.Some(out)
+        },
+    }
+}
+
+priv fn media_status_json(db: u64, id: i64) -> ApiResult needs { Sqlite, std.sys.Fs } {
+    let media = get_media_row(db, id) catch { DbError { msg } => return api_err(500u16, msg) }
+    let m = match media { .Some(m) => m, .None => return api_err(404u16, "Media not found") }
+    let exists = is_file(m.path)
+    let size = if exists { file_size(m.path).to_i64() } else { 0 }
+    let readable = false
+    if exists {
+        let fd = std.sys.Fs.open(m.path, .Read) catch { std.sys.IoError { .. } => return api_ok("{\"exists\":true,\"readable\":false,\"size\":0,\"ok\":false}") }
+        let bytes = std.bytes.Bytes.with_capacity(1024)
+        let _ = std.sys.Fs.read_at(fd, 0, 1024, mut bytes) catch { std.sys.IoError { .. } => 0 }
+        std.sys.Fs.close_quiet(move fd)
+        readable = true
+    }
+    let b = std.bytes.Bytes.new()
+    b.push_byte('{')
+    jq_key(mut b, "exists")
+    jq_bool(mut b, exists)
+    b.push_byte(',')
+    jq_key(mut b, "readable")
+    jq_bool(mut b, readable)
+    b.push_byte(',')
+    jq_key(mut b, "size")
+    if exists { jq_int(mut b, size) } else { jq_null(mut b) }
+    b.push_byte(',')
+    jq_key(mut b, "ok")
+    jq_bool(mut b, exists && readable)
+    b.push_byte('}')
+    api_ok(b.to_str() ?? "{}")
+}
+
+priv fn check_path_json(db: u64, raw_path: str) -> ApiResult needs { Sqlite, std.sys.Fs } {
+    let p = normalize_dir(raw_path)
+    if !file_exists(p) { return api_result(200u16, "{\"valid\":false,\"error\":\"Path does not exist\"}") }
+    if !is_dir(p) { return api_result(200u16, "{\"valid\":false,\"error\":\"Not a directory\"}") }
+    let total_files = count_media_files(p).to_i64()
+    let rows = query_rows(db, "SELECT COUNT(*) AS c FROM media WHERE folder = ? AND hidden = 0", [SqlParam.Text(p)]) catch { DbError { .. } => [] }
+    let existing = if rows.len() > 0 { rows[0].int(0) } else { 0 }
+    let estimate = total_files - existing
+    if estimate < 0 { estimate = 0 }
+    let b = std.bytes.Bytes.new()
+    b.push_str("{\"valid\":true,\"files\":")
+    jq_int(mut b, total_files)
+    b.push_str(",\"newEstimate\":")
+    jq_int(mut b, estimate)
+    b.push_byte('}')
+    api_ok(b.to_str() ?? "{}")
+}
+
+priv fn handle_upload(db: u64, req: http.Request, parsed_body: Option<std.json.Value>, raw_body: [u8]) -> http.Outcome needs { Sqlite, std.sys.Fs, std.sys.Env } {
+    let q = query_of(req)
+    let content_type = req.header("content-type") ?? ""
+    let is_json = content_type.contains("application/json")
+    let raw_name = q_get(q, "fileName") ?? (req.header("x-file-name") ?? "")
+    let json_name = ""
+    let payload: Vec<u8> = []
+    if is_json {
+        let body = match parsed_body { .Some(v) => v, .None => return json_outcome(api_err(400u16, "Missing request body")) }
+        match body_str(Option.Some(body.clone()), "fileName") { .Some(n) => json_name = n, .None => () }
+        let data = match body_str(Option.Some(body.clone()), "data") { .Some(d) => d, .None => return json_outcome(api_err(400u16, "Missing required field: data")) }
+        payload = std.enc.base64_decode_vec(data, std.enc.Base64.Standard) catch { std.Malformed { .. } => return json_outcome(api_err(400u16, "Invalid base64 data")) }
+        if payload.len() == 0 { return json_outcome(api_err(400u16, "Empty file")) }
+    } else {
+        payload = std.slice.to_vec(raw_body)
+        if payload.len() == 0 { return json_outcome(api_err(400u16, "Empty file")) }
+    }
+    let chosen = if raw_name.len() > 0 { raw_name } else { json_name }
+    let name = sanitize_file_name(chosen)
+    if name.len() == 0 { return json_outcome(api_err(400u16, "Missing \"fileName\"")) }
+    let ext = path_extname(name)
+    if !str_in(photo_quest_shared.supported_extensions(), ext) {
+        return json_outcome(api_err(400u16, "Unsupported media file type: ${ext}"))
+    }
+    let dir = upload_dir()
+    std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { .. } => return json_outcome(api_err(500u16, "Could not create upload directory")) }
+    let target = unique_upload_path(dir, name)
+    std.sys.Fs.write(target, payload) catch { std.sys.IoError { .. } => return json_outcome(api_err(500u16, "Could not save uploaded file")) }
+    let imported = import_uploaded_file(db, target)
+    if imported.status != 200u16 { return json_outcome(imported) }
+    //  Build response from import result plus file info 
+    let res = api_ok("{\"ok\":true}")
+    let _ = res
+    let b = std.bytes.Bytes.new()
+    b.push_str("{\"ok\":true,\"fileName\":")
+    jq_str(mut b, path_basename(target))
+    b.push_str(",\"path\":")
+    jq_str(mut b, target)
+    b.push_str(",\"scanId\":")
+    //  extract scanId from imported body is awkward; return scanId 0 when parsing fails 
+    let scan_doc = parse_json_body(imported.body)
+    let sid = match body_int(scan_doc, "scanId") { .Some(n) => n, .None => 0 }
+    jq_int(mut b, sid)
+    b.push_str(",\"total\":1}")
+    json_outcome(api_ok(b.to_str() ?? "{\"ok\":true}"))
+}
+
+priv fn open_with_default_app(path: str) -> bool {
+    false
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } fails { std.sys.IoError, http.RouteConflict } {
+    let db_path = std.sys.Env.var("DB_PATH") ?? "photo-quest.db"
+    let port = load_port()
+    provide { Sqlite } {
+        let db = init_db(db_path) catch {
+            DbError { msg } => {
+                let _ = std.sys.Stdio.eprintln("Failed to open database: $msg")
+                return 1
+            },
+        }
+        defer close_db(db)
+        reset_running_jobs(db)
+        provide {
+            std.sys.Host,
+            Server(db, db_path.clone(), port),
+            http.SseHub.Memory(http.SseHubConfig {}),
+            JobTicker(db),
+            http.WorkerLane.None,
+            http.PipeLane.None,
+        } {
+            let options = http.ServeOptions { addr: http.ANY_ADDR, tick_ms: Option.Some(100u64) }
+            http.serve_exchange(port, options)?
+        }
+    }
+    0
+}
+
+pub fn load_port() -> u16 needs { std.sys.Env, std.sys.Fs } {
+    let config_path = std.sys.Env.var("PHOTO_QUEST_CONFIG") ?? "../../config.json"
+    if is_file(config_path) {
+        let text = std.sys.Fs.read_text(config_path) catch {
+            std.sys.IoError { .. } => return 7837u16,
+            std.Malformed { .. } => return 7837u16,
+        }
+        if text.len() > 0 {
+            match parse_json_body(text) {
+                .Some(v) => {
+                    match val_field(v, "serverPort") {
+                        .Some(p) => match val_i64(p) { .Some(n) => return n.to_u16(), .None => () },
+                        .None => (),
+                    }
+                },
+                .None => (),
+            }
+        }
+    }
+    7837u16
+}
+

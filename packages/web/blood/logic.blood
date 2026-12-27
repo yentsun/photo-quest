@@ -1,0 +1,460 @@
+namespace photo_quest_web
+
+/// Value helpers shared with the server package.
+pub fn val_field(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    match v {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                if keys[i] == key { return .Some(values[i].clone()) }
+            }
+            .None
+        },
+        _ => .None,
+    }
+}
+
+pub fn val_str(v: std.json.Value) -> Option<str> {
+    match v {
+        .Str { value } => .Some(value.clone()),
+        _ => .None,
+    }
+}
+
+pub fn val_i64(v: std.json.Value) -> Option<i64> {
+    match v {
+        .Number { value } => {
+            let parsed = std.num.parse_i64(value.text) catch {
+                std.Malformed { .. } => return Option.None,
+                std.Overflow { .. } => return Option.None,
+            }
+            Option.Some(parsed)
+        },
+        _ => .None,
+    }
+}
+
+/// A media item row from the API (kept as JSON so the page cache can round-trip it).
+pub struct MediaItem {
+    pub id: i64
+    pub title: str
+    pub path: str
+    pub media_type: str
+    pub date_taken: str
+    pub created_at: str
+    pub likes: i64
+}
+
+pub fn media_from_json(v: std.json.Value) -> Option<MediaItem> {
+    let id = match val_i64(val_field(v.clone(), "id") ?? .Null) { .Some(n) => n, .None => return .None }
+    Option.Some(MediaItem {
+        id,
+        title: val_str(val_field(v.clone(), "title") ?? .Null) ?? "",
+        path: val_str(val_field(v.clone(), "path") ?? .Null) ?? "",
+        media_type: val_str(val_field(v.clone(), "type") ?? .Null) ?? "",
+        date_taken: val_str(val_field(v.clone(), "date_taken") ?? .Null) ?? "",
+        created_at: val_str(val_field(v.clone(), "created_at") ?? .Null) ?? "",
+        likes: val_i64(val_field(v, "likes") ?? .Null) ?? 0,
+    })
+}
+
+/// Lowercase ASCII string for comparisons (approximation of `sensitivity: 'base'`).
+fn fold(s: str) -> str {
+    std.text.ascii_lower_str(s)
+}
+
+/// Human-readable byte size (`512 B`, `1.5 MB`, `2.3 GB`), `—` for unusable input.
+pub fn format_bytes(bytes: Option<i64>, decimals: u64) -> str {
+    let n = bytes ?? return "—"
+    if n < 0 { return "—" }
+    if n < 1024 { return "${n} B" }
+    let units = ["B", "KB", "MB", "GB", "TB", "PB"]
+    let mut_value = n.to_f64()
+    let unit = 0u64
+    while unit < units.len() - 1 && mut_value >= 1024.0 {
+        mut_value = mut_value / 1024.0
+        unit += 1
+    }
+    let digits = if mut_value >= 100.0 { 0u64 } else { decimals }
+    let text = std.text.fmt_f64_fixed(mut_value, digits)
+    "${text} ${units[unit]}"
+}
+
+/// Compare two strings like `localeCompare` with `{ numerics: true, sensitivity: 'base' }`
+/// for ASCII: case-insensitive, digit runs compare numerically.
+pub fn compare_titles(a: str, b: str) -> i64 {
+    let fa = fold(a)
+    let fb = fold(b)
+    let ia = 0u64
+    let ib = 0u64
+    while ia < fa.len() && ib < fb.len() {
+        let ca = fa.byte(ia)
+        let cb = fb.byte(ib)
+        if ca >= '0' && ca <= '9' && cb >= '0' && cb <= '9' {
+            let sa = ia
+            while ia < fa.len() && fa.byte(ia) >= '0' && fa.byte(ia) <= '9' { ia += 1 }
+            let sb = ib
+            while ib < fb.len() && fb.byte(ib) >= '0' && fb.byte(ib) <= '9' { ib += 1 }
+            let na = std.num.parse_u64(fa[sa..ia]) ?? 0
+            let nb = std.num.parse_u64(fb[sb..ib]) ?? 0
+            if na != nb { return if na < nb { -1 } else { 1 } }
+            continue
+        }
+        if ca != cb { return if ca < cb { -1 } else { 1 } }
+        ia += 1
+        ib += 1
+    }
+    if ia < fa.len() { return 1 }
+    if ib < fb.len() { return -1 }
+    0
+}
+
+/// Client-side sort: filename (numeric title compare) or date desc (title fallback),
+/// with an item whose title contains "cover" promoted to the front.
+pub fn apply_sort(items: Vec<MediaItem>, sort: str) -> Vec<MediaItem> {
+    let result = Vec.with_capacity<MediaItem>(items.len())
+    for it in items { result.push(it.clone()) }
+    if sort == "filename" {
+        result.sort_by(compare_names)
+    } else {
+        result.sort_by(compare_dates)
+    }
+    let cover = find_cover(result)
+    if cover is .Some(idx) && idx > 0 {
+        let item = result.remove(idx) ?? return result
+        let out = Vec.with_capacity<MediaItem>(result.len() + 1)
+        out.push(item)
+        for it in result { out.push(it.clone()) }
+        return out
+    }
+    result
+}
+
+priv fn compare_names(a: MediaItem, b: MediaItem) -> std.Ordering {
+    let c = compare_titles(a.title, b.title)
+    if c < 0 { .Less } else if c > 0 { .Greater } else { .Equal }
+}
+
+priv fn compare_dates(a: MediaItem, b: MediaItem) -> std.Ordering {
+    let da = if a.date_taken.len() > 0 { a.date_taken.clone() } else { a.created_at.clone() }
+    let db = if b.date_taken.len() > 0 { b.date_taken.clone() } else { b.created_at.clone() }
+    let dc = compare_titles(db, da)
+    if dc != 0 { return if dc < 0 { .Less } else { .Greater } }
+    let pa = std.text.ascii_lower_str(a.path)
+    let pb = std.text.ascii_lower_str(b.path)
+    let pc = compare_titles(pb, pa)
+    if pc < 0 { .Less } else if pc > 0 { .Greater } else { .Equal }
+}
+
+priv fn find_cover(items: Vec<MediaItem>) -> Option<u64> {
+    for i in 0..items.len() {
+        if std.text.ascii_lower_str(items[i].title).contains("cover") { return .Some(i) }
+    }
+    Option.None
+}
+
+/// Calendar-day key for a media row (`YYYY-MM-DD`, or `unknown`).
+pub fn day_key_for_media(item: MediaItem) -> str {
+    let raw = if item.date_taken.len() > 0 { item.date_taken } else { item.created_at }
+    if raw.len() < 10 { return "unknown" }
+    let day = raw[0..10]
+    if is_compact_date(day) { day.clone() } else { "unknown" }
+}
+
+pub fn is_compact_date(day: str) -> bool {
+    if day.len() != 10 { return false }
+    for i in 0..10 {
+        let c = day.byte(i)
+        if i == 4 || i == 7 { if c != '-' { return false } } else if c < '0' || c > '9' { return false }
+    }
+    true
+}
+
+/// One day group in the timeline.
+pub struct DayGroup {
+    pub key: str
+    pub items: Vec<MediaItem>
+}
+
+/// Group items into consecutive day buckets while preserving order.
+pub fn group_media_by_day(items: Vec<MediaItem>) -> Vec<DayGroup> {
+    let groups = Vec.new<DayGroup>()
+    for item in items {
+        let key = day_key_for_media(item)
+        let mut_found = false
+        for i in 0..groups.len() {
+            if groups[i].key == key {
+                groups[i].items.push(item.clone())
+                mut_found = true
+                break
+            }
+        }
+        if mut_found { continue }
+        let bucket = Vec.new<MediaItem>()
+        bucket.push(item.clone())
+        groups.push(DayGroup { key, items: bucket })
+    }
+    groups
+}
+
+/// Whether two date ranges describe the same applied range.
+pub fn same_range(next_from: str, next_to: str, app_from: str, app_to: str) -> bool {
+    next_from == app_from && next_to == app_to
+}
+
+/// Transition flags between the previous and current timeline request.
+@derive(Copy)
+pub struct LoadTransition {
+    pub filters_changed: bool
+    pub signal_changed: bool
+}
+
+pub fn load_transition(
+    prev_from: str,
+    prev_to: str,
+    prev_type: str,
+    prev_signal: i64,
+    cur_from: str,
+    cur_to: str,
+    cur_type: str,
+    cur_signal: i64,
+) -> LoadTransition {
+    LoadTransition {
+        filters_changed: prev_from != cur_from || prev_to != cur_to || prev_type != cur_type,
+        signal_changed: prev_signal != cur_signal,
+    }
+}
+
+/// Outcome of settling a days request against the timeline's flags.
+pub struct Settle {
+    pub mounted: bool
+    pub current: bool
+    pub filters_changed: bool
+    pub days_loaded: bool
+    pub ok: bool
+    pub rows: Vec<i64>,
+    pub error_flag: bool,
+}
+
+pub struct SettleResult {
+    pub apply: bool,
+    pub loading: bool,
+    pub set_error: bool,
+    pub set_days: bool,
+    pub days: Vec<i64>,
+    pub loaded: bool,
+}
+
+pub fn settle_days_request(s: Settle) -> SettleResult {
+    if !s.mounted || !s.current {
+        return SettleResult { apply: false, loading: false, set_error: false, set_days: false, days: Vec.new<i64>(), loaded: false }
+    }
+    if s.error_flag {
+        if s.filters_changed || !s.days_loaded {
+            return SettleResult { apply: true, loading: false, set_error: true, set_days: false, days: Vec.new<i64>(), loaded: false }
+        }
+        return SettleResult { apply: true, loading: false, set_error: false, set_days: false, days: Vec.new<i64>(), loaded: false }
+    }
+    SettleResult { apply: true, loading: false, set_error: true, set_days: true, days: s.rows.clone(), loaded: true }
+}
+
+/// Whether the page sentinel may reveal another day.
+pub fn can_extend_days(visible_days: u64, day_count: u64, has_last_section: bool, last_has_items: bool, last_collapsed: bool) -> bool {
+    visible_days < day_count && has_last_section && (last_has_items || last_collapsed)
+}
+
+/// Deterministic cache key for a preview thumbnail.
+pub fn thumb_cache_key(id: i64, time: Option<i64>, base: str) -> str {
+    let prefix = if base.len() == 0 { "same-origin" } else { base }
+    match time {
+        .Some(t) => "${prefix}:${id}_${t}",
+        .None => "${prefix}:${id}",
+    }
+}
+
+@derive(Copy)
+pub struct ThumbSize {
+    pub width: u64
+    pub height: u64,
+}
+
+/// Scale a source frame down to `max_width` preserving aspect ratio.
+pub fn thumb_dimensions(width: u64, height: u64, max_width: u64) -> ThumbSize {
+    if width == 0 || height == 0 { return ThumbSize { width: 1, height: 1 } }
+    if width <= max_width { return ThumbSize { width, height } }
+    let h = (height * max_width + width / 2) / width
+    ThumbSize { width: max_width, height: if h < 1 { 1 } else { h } }
+}
+
+/// Whether a thumb key belongs to the given media id (without confusing 1 with 10).
+pub fn thumb_key_matches_id(key: str, id: i64) -> bool {
+    let colon = key.find(":") ?? 0
+    let tail = key[colon + 1..key.len()]
+    let prefix = "${id}"
+    tail == prefix || tail.starts_with("${prefix}_")
+}
+
+/// Connect-screen candidate list: reachable first, deduped by normalized origin.
+pub struct ConnectCandidate {
+    pub url: str
+    pub reachable: bool,
+}
+
+pub struct ProbedServer {
+    pub url: str
+    pub reachable: bool,
+}
+
+pub fn select_connect_candidates(probed: Vec<ProbedServer>, known: Vec<str>, native: bool) -> Vec<ConnectCandidate> {
+    let known_set = Vec.new<str>()
+    for k in known {
+        if normalize_server_url(k) is .Some(u) { known_set.push(u) }
+    }
+    let by_url = Vec.new<ConnectCandidate>()
+    for entry in probed {
+        let url = normalize_server_url(entry.url) ?? continue
+        let mut_known = known_set.contains(url.clone())
+        let mut_reach = entry.reachable
+        if !mut_reach {
+            if !mut_known { continue }
+            if native && is_loopback_url(url) { continue }
+        }
+        let mut_existing = false
+        for i in 0..by_url.len() {
+            if by_url[i].url == url {
+                by_url[i].reachable = by_url[i].reachable || mut_reach
+                mut_existing = true
+                break
+            }
+        }
+        if !mut_existing { by_url.push(ConnectCandidate { url, reachable: mut_reach }) }
+    }
+    for u in known_set {
+        let mut_has = false
+        for c in by_url.clone() {
+            if c.url == u { mut_has = true; break }
+        }
+        if mut_has { continue }
+        if native && is_loopback_url(u) { continue }
+        by_url.push(ConnectCandidate { url: u.clone(), reachable: false })
+    }
+    by_url.sort_by(compare_reachable)
+    by_url
+}
+
+priv fn compare_reachable(a: ConnectCandidate, b: ConnectCandidate) -> std.Ordering {
+    let ra: i64 = if a.reachable { 1i64 } else { 0i64 }
+    let rb: i64 = if b.reachable { 1 } else { 0 }
+    if ra > rb { .Less } else if ra < rb { .Greater } else { .Equal }
+}
+
+/// Global UI state.
+pub struct AppState {
+    pub server_url: str = ""
+    pub connected: bool = false
+    pub self_id: i64 = 0
+    pub settings: str = "{}",
+    pub settings_loaded: bool = false,
+    pub error_message: Option<str> = .None,
+    pub error_status: i64 = 0,
+    pub toast_message: Option<str> = .None,
+    pub toast_type: str = "info",
+    pub liked_ids: Vec<i64> = [],
+    pub refresh_signal: i64 = 0,
+    pub active_route: u8 = 0,
+}
+
+pub fn apply_settings_loaded(mut s: AppState, self_id: i64, settings_json: str) {
+    s.settings_loaded = true
+    s.self_id = self_id
+    s.settings = settings_json.clone()
+}
+
+pub fn apply_error(mut s: AppState, message: Option<str>, status: i64) {
+    s.error_message = message.clone()
+    s.error_status = status
+}
+
+pub fn apply_toast(mut s: AppState, message: Option<str>, toast_type: str) {
+    s.toast_message = message.clone()
+    s.toast_type = if message is .None { "" } else { toast_type.clone() }
+}
+
+pub fn bump_refresh(mut s: AppState) {
+    s.refresh_signal += 1
+}
+
+/// Session media cache used to reconcile navigation snapshots with optimistic edits.
+pub struct MediaCache {
+    pub items: Vec<MediaItem>
+}
+
+pub fn cache_put(mut c: MediaCache, item: MediaItem) {
+    for i in 0..c.items.len() {
+        if c.items[i].id == item.id {
+            c.items[i] = item.clone()
+            return
+        }
+    }
+    c.items.push(item.clone())
+}
+
+pub fn cache_get(c: MediaCache, id: i64) -> Option<MediaItem> {
+    for item in c.items {
+        if item.id == id { return Option.Some(item.clone()) }
+    }
+    Option.None
+}
+
+/// Preference: cached optimistic edits win over a stale snapshot.
+pub fn merge_cached_edits(snapshot: MediaItem, cached: Option<MediaItem>) -> MediaItem {
+    cached.clone() ?? snapshot.clone()
+}
+
+/// Magnifier geometry: clamp a translated zoomed media box inside the viewport.
+@derive(Copy)
+pub struct MediaBox {
+    pub left: f64
+    pub top: f64
+    pub width: f64
+    pub height: f64,
+}
+
+@derive(Copy)
+pub struct Magnifier {
+    pub x: f64
+    pub y: f64
+    pub scale: f64,
+}
+
+pub fn clamp_magnifier(media: MediaBox, viewport: MediaBox, x: f64, y: f64, scale: f64) -> Magnifier {
+    Magnifier {
+        x: clamp_axis(media.left - viewport.left, media.width, viewport.width, x, scale),
+        y: clamp_axis(media.top - viewport.top, media.height, viewport.height, y, scale),
+        scale,
+    }
+}
+
+priv fn clamp_axis(offset: f64, size: f64, viewport_size: f64, translation: f64, scale: f64) -> f64 {
+    let scaled = size * scale
+    if scaled <= viewport_size { return (viewport_size - scaled) / 2.0 - offset }
+    let lo = viewport_size - offset - scaled
+    let hi = -offset
+    if translation < lo { lo } else if translation > hi { hi } else { translation }
+}
+
+/// Native video controls sit in the bottom strip; swipes there must not navigate.
+pub fn is_video_control_press(rect_bottom: f64, rect_height: f64, client_y: f64) -> bool {
+    let strip = if rect_height / 3.0 < 64.0 { rect_height / 3.0 } else { 64.0 }
+    client_y >= rect_bottom - strip
+}
+
+
+
+
+
+
+
+
+
+
+

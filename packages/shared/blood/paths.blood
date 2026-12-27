@@ -1,0 +1,105 @@
+namespace photo_quest_shared
+
+/// Platform path separator used by the server, worker and desktop shell.
+pub fn path_sep() -> str {
+    match std.os.target() {
+        .Windows => "\\",
+        _ => "/",
+    }
+}
+
+pub fn path_join(a: str, b: str) -> str {
+    if a.len() == 0 { return b.clone() }
+    let last = a.byte(a.len() - 1)
+    if last == '/' || last == '\\' {
+        let out = a.clone()
+        out.push(b)
+        return out
+    }
+    let out = a.clone()
+    out.push(path_sep())
+    out.push(b)
+    out
+}
+
+pub fn path_basename(p: str) -> str {
+    let out = ""
+    if p.len() == 0 { return out }
+    let i = p.len()
+    while i > 0 {
+        i -= 1
+        let c = p.byte(i)
+        if c == '/' || c == '\\' {
+            out.push(p[i + 1..p.len()])
+            return out
+        }
+    }
+    out.push(p)
+    out
+}
+
+pub fn path_dirname(p: str) -> str {
+    if p.len() == 0 { return "." }
+    let i = p.len()
+    while i > 0 {
+        i -= 1
+        let c = p.byte(i)
+        if c == '/' || c == '\\' {
+            if i == 0 { return p[0..1].clone() }
+            // Windows drive root like C:\
+            if i == 2 && p.byte(1) == ':' { return p[0..3].clone() }
+            return p[0..i].clone()
+        }
+    }
+    "."
+}
+
+/// Lowercase file extension including the leading dot, or an empty string.
+pub fn path_extname(p: str) -> str {
+    let base = path_basename(p)
+    if base.len() == 0 { return "" }
+    let out = ""
+    let i = base.len()
+    let found = false
+    let pos = 0u64
+    while i > 0 {
+        i -= 1
+        if base.byte(i) == '.' {
+            pos = i
+            found = true
+            break
+        }
+    }
+    if !found { return "" }
+    out.push(base[pos..base.len()])
+    let lower = ""
+    for c in out.chars() {
+        if c >= 'A' && c <= 'Z' {
+            std.text.push_scalar(mut lower, c + 32)
+        } else {
+            std.text.push_scalar(mut lower, c)
+        }
+    }
+    lower
+}
+
+pub fn basename_without_ext(p: str) -> str {
+    let base = path_basename(p)
+    let ext = path_extname(p)
+    if ext.len() == 0 || ext.len() > base.len() { return base }
+    let out = ""
+    out.push(base[0..base.len() - ext.len()])
+    out
+}
+
+test "path helpers handle both separators and drive roots" {
+    assert path_basename("C:\\media\\clip.mp4") == "clip.mp4"
+    assert path_basename("/media/clip.mp4") == "clip.mp4"
+    assert path_dirname("C:\\media\\clip.mp4") == "C:\\media"
+    assert path_dirname("/media/clip.mp4") == "/media"
+    assert path_dirname("C:\\") == "C:\\"
+    assert path_extname("CLIP.MP4") == ".mp4"
+    assert path_extname("clip") == ""
+    assert basename_without_ext("C:\\media\\clip.final.MP4") == "clip.final"
+    assert path_join("/media", "clip.mp4") == "/media${path_sep()}clip.mp4"
+}

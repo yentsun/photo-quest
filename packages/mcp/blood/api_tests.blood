@@ -1,0 +1,68 @@
+namespace photo_quest_mcp
+
+test "route lookup substitutes the id placeholder" {
+    let routes = photo_quest_shared.api_routes()
+    assert with_id(route_path(routes, "mediaById"), 5) == "/media/5"
+    assert route_path(routes, "jobs") == "/jobs"
+    assert with_id(route_path(routes, "mediaLike"), 5) == "/media/5/like"
+    assert route_path(routes, "missing") == ""
+}
+
+test "query encoding skips empty values and form-encodes" {
+    let q = encode_query([("search", "sun set"), ("empty", ""), ("subtree", "1")])
+    assert q == "?search=sun+set&subtree=1"
+    assert encode_query([]) == ""
+}
+
+test "media rows decode JSON-encoded tags and effect config" {
+    let raw = "{\"id\":7,\"tags\":\"[\\\"sky\\\",\\\"trip\\\"]\",\"effect_config\":\"{\\\"type\\\":\\\"rays\\\"}\"}"
+    let v = decode_value(raw) ?? assert false
+    let parsed = parse_media_row(v)
+    let tags = val_field(parsed, "tags") ?? assert false
+    let effect = val_field(parsed, "effect_config") ?? assert false
+    assert std.json.encode(tags) == "[\"sky\",\"trip\"]"
+    assert std.json.encode(effect) == "{\"type\":\"rays\"}"
+}
+
+test "group rows decode nested media rows" {
+    let raw = "{\"groupCount\":1,\"groups\":[{\"hash\":\"abc\",\"items\":[{\"id\":1,\"tags\":\"[\\\"trip\\\"]\"}]}]}"
+    let v = decode_value(raw) ?? assert false
+    let parsed = parse_groups(v)
+    let groups = val_field(parsed, "groups") ?? assert false
+    assert std.json.encode(groups).contains("\"tags\":[\"trip\"]")
+}
+
+test "error responses expose the API code and reconciled count" {
+    let raw = "{\"error\":\"These items are no longer duplicates; their hashes were refreshed\",\"code\":\"STALE_DUPLICATES\",\"reconciled\":2}"
+    let data = decode_value(raw) ?? assert false
+    let message = val_str(val_field(data, "error") ?? assert false) ?? ""
+    let code = val_str(val_field(data, "code") ?? assert false) ?? ""
+    let reconciled = val_i64(val_field(data, "reconciled") ?? assert false)
+    let err = ApiError { message, status: 409, code, reconciled }
+    let result = api_error_result(err)
+    assert result.is_error()
+    assert result_text(result) == "These items are no longer duplicates; their hashes were refreshed (STALE_DUPLICATES, reconciled=2)"
+}
+
+test "iso dates require YYYY-MM-DD" {
+    assert is_iso_date("2024-01-31")
+    assert !is_iso_date("2024/01/31")
+    assert !is_iso_date("24-01-31")
+}
+
+test "update tags bodies trim and deduplicate" {
+    let args = args_parse("{\"id\":5,\"tags\":[\" keep \",\"keep\",\"sky\",\"   \"]}") ?? assert false
+    let tags = args_str_list(args, "tags") ?? assert false
+    assert tags_body(tags) == "{\"tags\":[\"keep\",\"sky\"]}"
+}
+
+
+
+priv fn result_text(r: mcp.Tool.Result) -> str {
+    match r.content[0] {
+        .Text { text } => text.clone(),
+        _ => "",
+    }
+}
+
+

@@ -12,15 +12,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: pnpm/action-setup@v4
+      - name: Install Blood toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld libsqlite3-dev
+          curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
+          sh install.sh --version 0.0.24
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-
-      - name: Install workspace dependencies
-        run: pnpm install --no-frozen-lockfile
+      - name: Fetch Blood package dependencies
+        run: |
+          for dir in packages/shared packages/server packages/worker packages/mcp packages/web packages/desktop packages/capacitor; do
+            (cd "$dir" && blood pkg fetch)
+          done
 
       - name: Run tests
-        run: pnpm test
+        run: |
+          for name in shared worker server mcp web desktop capacitor; do
+            (cd packages && blood test "photo_quest_${name}")
+          done

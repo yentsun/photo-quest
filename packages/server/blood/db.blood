@@ -1,0 +1,231 @@
+namespace photo_quest_server
+
+/// Media row columns selected by every `SELECT * FROM media` replacement.
+pub const MEDIA_COLS: str = "id, path, title, type, folder, duration, width, height, codec, status, transcoded_path, size, likes, hidden, hash, hash_version, orientation, camera, date_taken, thumbnail_time, created_at, updated_at, tags, effect_config"
+
+pub struct Media {
+    pub id: i64,
+    pub path: str,
+    pub title: str,
+    pub media_type: str,
+    pub folder: Option<str>,
+    pub duration: Option<f64>,
+    pub width: Option<i64>,
+    pub height: Option<i64>,
+    pub codec: Option<str>,
+    pub status: str,
+    pub transcoded_path: Option<str>,
+    pub size: Option<i64>,
+    pub likes: i64,
+    pub hidden: i64,
+    pub hash: Option<str>,
+    pub hash_version: Option<i64>,
+    pub orientation: Option<i64>,
+    pub camera: Option<str>,
+    pub date_taken: Option<str>,
+    pub thumbnail_time: Option<f64>,
+    pub created_at: str,
+    pub updated_at: str,
+    pub tags: str,
+    pub effect_config: Option<str>,
+}
+
+pub fn read_media(row: Row) -> Media {
+    Media {
+        id: row.int(0),
+        path: row.text(1),
+        title: row.text(2),
+        media_type: row.text(3),
+        folder: row.opt_text(4),
+        duration: row.opt_real(5),
+        width: row.opt_int(6),
+        height: row.opt_int(7),
+        codec: row.opt_text(8),
+        status: row.text(9),
+        transcoded_path: row.opt_text(10),
+        size: row.opt_int(11),
+        likes: row.int(12),
+        hidden: row.int(13),
+        hash: row.opt_text(14),
+        hash_version: row.opt_int(15),
+        orientation: row.opt_int(16),
+        camera: row.opt_text(17),
+        date_taken: row.opt_text(18),
+        thumbnail_time: row.opt_real(19),
+        created_at: row.text(20),
+        updated_at: row.text(21),
+        tags: row.text(22),
+        effect_config: row.opt_text(23),
+    }
+}
+
+pub fn media_select_all() -> str {
+    "SELECT $MEDIA_COLS FROM media"
+}
+
+pub fn get_media_row(db: u64, id: i64) -> Option<Media> needs { Sqlite } fails { DbError } {
+    let params: Vec<SqlParam> = [SqlParam.Int(id)]
+    let rows = query_rows(db, "SELECT $MEDIA_COLS FROM media WHERE id = ?", params.view_of())?
+    if rows.len() == 0 { return .None }
+    .Some(read_media(rows[0]))
+}
+
+pub fn get_media_any(db: u64, id: i64) -> Option<Media> needs { Sqlite } fails { DbError } {
+    let params: Vec<SqlParam> = [SqlParam.Int(id)]
+    let rows = query_rows(db, "SELECT $MEDIA_COLS FROM media WHERE id = ?", params.view_of())?
+    if rows.len() == 0 { return .None }
+    .Some(read_media(rows[0]))
+}
+
+pub fn write_media_fields(mut b: std.bytes.Bytes, m: Media) {
+    b.push_byte('{')
+    jq_key(mut b, "id")
+    jq_int(mut b, m.id)
+    b.push_byte(',')
+    jq_key(mut b, "path")
+    jq_str(mut b, m.path)
+    b.push_byte(',')
+    jq_key(mut b, "title")
+    jq_str(mut b, m.title)
+    b.push_byte(',')
+    jq_key(mut b, "type")
+    jq_str(mut b, m.media_type)
+    b.push_byte(',')
+    jq_key(mut b, "folder")
+    jq_opt_str(mut b, m.folder)
+    b.push_byte(',')
+    jq_key(mut b, "duration")
+    jq_opt_real(mut b, m.duration)
+    b.push_byte(',')
+    jq_key(mut b, "width")
+    jq_opt_int(mut b, m.width)
+    b.push_byte(',')
+    jq_key(mut b, "height")
+    jq_opt_int(mut b, m.height)
+    b.push_byte(',')
+    jq_key(mut b, "codec")
+    jq_opt_str(mut b, m.codec)
+    b.push_byte(',')
+    jq_key(mut b, "status")
+    jq_str(mut b, m.status)
+    b.push_byte(',')
+    jq_key(mut b, "transcoded_path")
+    jq_opt_str(mut b, m.transcoded_path)
+    b.push_byte(',')
+    jq_key(mut b, "size")
+    jq_opt_int(mut b, m.size)
+    b.push_byte(',')
+    jq_key(mut b, "likes")
+    jq_int(mut b, m.likes)
+    b.push_byte(',')
+    jq_key(mut b, "hidden")
+    jq_int(mut b, m.hidden)
+    b.push_byte(',')
+    jq_key(mut b, "hash")
+    jq_opt_str(mut b, m.hash)
+    b.push_byte(',')
+    jq_key(mut b, "hash_version")
+    jq_opt_int(mut b, m.hash_version)
+    b.push_byte(',')
+    jq_key(mut b, "orientation")
+    jq_opt_int(mut b, m.orientation)
+    b.push_byte(',')
+    jq_key(mut b, "camera")
+    jq_opt_str(mut b, m.camera)
+    b.push_byte(',')
+    jq_key(mut b, "date_taken")
+    jq_opt_str(mut b, m.date_taken)
+    b.push_byte(',')
+    jq_key(mut b, "thumbnail_time")
+    jq_opt_real(mut b, m.thumbnail_time)
+    b.push_byte(',')
+    jq_key(mut b, "created_at")
+    jq_str(mut b, m.created_at)
+    b.push_byte(',')
+    jq_key(mut b, "updated_at")
+    jq_str(mut b, m.updated_at)
+    b.push_byte(',')
+    jq_key(mut b, "tags")
+    jq_str(mut b, m.tags)
+    b.push_byte(',')
+    jq_key(mut b, "effect_config")
+    jq_opt_str(mut b, m.effect_config)
+}
+
+pub fn media_to_json(m: Media) -> str {
+    let b = std.bytes.Bytes.with_capacity(512)
+    write_media_fields(mut b, m)
+    b.push_byte('}')
+    b.to_str() ?? "{}"
+}
+
+pub fn media_fields_str(m: Media) -> str {
+    let b = std.bytes.Bytes.with_capacity(512)
+    write_media_fields(mut b, m)
+    b.to_str() ?? "{"
+}
+
+pub fn finalize_object(move fields: str, extra_fields: str) -> str {
+    let out = fields
+    if extra_fields.len() > 0 {
+        out.push(",")
+        out.push(extra_fields)
+    }
+    out.push("}")
+    out
+}
+
+pub fn migrate_db(db: u64) needs { Sqlite } {
+    let migrations: Vec<str> = [
+        "ALTER TABLE media ADD COLUMN likes INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE media ADD COLUMN type TEXT NOT NULL DEFAULT 'video'",
+        "ALTER TABLE media ADD COLUMN folder TEXT",
+        "ALTER TABLE media ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE media ADD COLUMN hash TEXT",
+        "ALTER TABLE media ADD COLUMN hash_version INTEGER",
+        "ALTER TABLE media ADD COLUMN orientation INTEGER",
+        "ALTER TABLE media ADD COLUMN camera TEXT",
+        "ALTER TABLE media ADD COLUMN date_taken TEXT",
+        "ALTER TABLE jobs ADD COLUMN priority INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE media ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'",
+        "ALTER TABLE folders ADD COLUMN name TEXT",
+        "ALTER TABLE folders ADD COLUMN thumbnail_media_id INTEGER REFERENCES media(id) ON DELETE SET NULL",
+        "ALTER TABLE folders ADD COLUMN thumbnail_time REAL",
+        "ALTER TABLE media ADD COLUMN thumbnail_time REAL",
+        "ALTER TABLE media ADD COLUMN effect_config TEXT",
+    ]
+    for sql in migrations {
+        exec_sql(db, sql) catch { DbError { msg } => { dbg("migration skipped: ${msg}: ${msg}"); () } }
+    }
+    exec_sql(db, "INSERT OR IGNORE INTO folders (path) SELECT DISTINCT folder FROM media WHERE folder IS NOT NULL") catch { DbError { msg } => { dbg("folder seed skipped: ${msg}: ${msg}"); () } }
+    exec_sql(db, "UPDATE media SET status = 'ready', updated_at = datetime('now') WHERE type = 'video' AND status IN ('pending', 'probed') AND id NOT IN (SELECT media_id FROM jobs WHERE type = 'transcode' AND status IN ('pending', 'running', 'paused'))") catch { DbError { msg } => { dbg("ready backfill skipped: ${msg}: ${msg}"); () } }
+}
+
+pub fn init_db(path: str) -> u64 needs { Sqlite } fails { DbError } {
+    let db = open_db(path)?
+    exec_sql(db, "PRAGMA journal_mode = WAL")?
+    exec_sql(db, "PRAGMA foreign_keys = ON")?
+    exec_sql(db, photo_quest_shared.create_media_table())?
+    exec_sql(db, photo_quest_shared.create_jobs_table())?
+    exec_sql(db, photo_quest_shared.create_scans_table())?
+    exec_sql(db, photo_quest_shared.create_import_queue_table())?
+    exec_sql(db, photo_quest_shared.create_folders_table())?
+    exec_sql(db, photo_quest_shared.create_failed_snapshot_table())?
+    migrate_db(db)
+    let indexes: Vec<str> = [
+        "CREATE INDEX IF NOT EXISTS idx_media_folder ON media(folder)",
+        "CREATE INDEX IF NOT EXISTS idx_media_hidden ON media(hidden)",
+        "CREATE INDEX IF NOT EXISTS idx_media_date_sort ON media(COALESCE(date_taken, created_at))",
+        "CREATE INDEX IF NOT EXISTS idx_media_title ON media(title)",
+        "CREATE INDEX IF NOT EXISTS idx_media_updated_at ON media(updated_at)",
+        "CREATE INDEX IF NOT EXISTS idx_media_hash ON media(hash)",
+        "CREATE INDEX IF NOT EXISTS idx_media_transcoded_path ON media(transcoded_path)",
+        "CREATE INDEX IF NOT EXISTS idx_media_hidden_path ON media(hidden, path)",
+    ]
+    for sql in indexes {
+        exec_sql(db, sql)?
+    }
+    db
+}
+
+

@@ -1,0 +1,5 @@
+Package {
+    name: "photo_quest_shared"
+    version: "1.0.0"
+}
+

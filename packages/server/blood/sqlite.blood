@@ -1,0 +1,215 @@
+namespace photo_quest_server
+
+/// Minimal FFI binding to the SQLite C API. On Windows this links the
+/// OS-provided winsqlite3; Linux/macOS link the system sqlite3 library.
+extern service Sqlite {
+    fn sqlite3_open_v2(path: std.ffi.CStr, mut db: u64, flags: i32, vfs: Option<std.ffi.CStr>) -> i32 = "sqlite3_open_v2";
+    fn sqlite3_close_v2(db: u64) -> i32 = "sqlite3_close_v2";
+    fn sqlite3_errmsg(db: u64) -> std.ffi.CStr = "sqlite3_errmsg";
+    fn sqlite3_busy_timeout(db: u64, ms: i32) -> i32 = "sqlite3_busy_timeout";
+    fn sqlite3_exec(db: u64, sql: std.ffi.CStr, cb: Option<std.ffi.Ptr<u8>>, arg: Option<std.ffi.Ptr<u8>>, err: Option<std.ffi.Ptr<u8>>) -> i32 = "sqlite3_exec";
+    fn sqlite3_prepare_v2(db: u64, sql: std.ffi.CStr, n: i32, mut stmt: u64, tail: Option<std.ffi.Ptr<u8>>) -> i32 = "sqlite3_prepare_v2";
+    fn sqlite3_bind_null(stmt: u64, idx: i32) -> i32 = "sqlite3_bind_null";
+    fn sqlite3_bind_int64(stmt: u64, idx: i32, value: i64) -> i32 = "sqlite3_bind_int64";
+    fn sqlite3_bind_double(stmt: u64, idx: i32, value: f64) -> i32 = "sqlite3_bind_double";
+    fn sqlite3_bind_text(stmt: u64, idx: i32, text: std.ffi.CStr, n: i32, destructor: i64) -> i32 = "sqlite3_bind_text";
+    fn sqlite3_step(stmt: u64) -> i32 = "sqlite3_step";
+    fn sqlite3_column_count(stmt: u64) -> i32 = "sqlite3_column_count";
+    fn sqlite3_column_type(stmt: u64, col: i32) -> i32 = "sqlite3_column_type";
+    fn sqlite3_column_int64(stmt: u64, col: i32) -> i64 = "sqlite3_column_int64";
+    fn sqlite3_column_double(stmt: u64, col: i32) -> f64 = "sqlite3_column_double";
+    fn sqlite3_column_text(stmt: u64, col: i32) -> Option<std.ffi.CStr> = "sqlite3_column_text";
+    fn sqlite3_finalize(stmt: u64) -> i32 = "sqlite3_finalize";
+    fn sqlite3_last_insert_rowid(db: u64) -> i64 = "sqlite3_last_insert_rowid";
+    fn sqlite3_changes(db: u64) -> i32 = "sqlite3_changes";
+}
+
+pub struct DbError {
+    pub msg: str
+}
+
+pub enum SqlParam {
+    Null,
+    Int(i64),
+    Real(f64),
+    Text(str),
+}
+
+@derive(std.Eq, std.Show)
+pub enum DbVal {
+    Null,
+    Int(i64),
+    Real(f64),
+    Text(str),
+}
+
+pub struct Row {
+    pub vals: Vec<DbVal>,
+}
+
+pub fn Row.len(row: Row) -> u64 { row.vals.len() }
+
+pub fn Row.opt_int(row: Row, i: u64) -> Option<i64> {
+    match row.vals.get_cloned(i) {
+        .Some(DbVal.Int(n)) => .Some(n),
+        _ => .None,
+    }
+}
+
+pub fn Row.int(row: Row, i: u64) -> i64 { row.opt_int(i) ?? 0 }
+
+pub fn Row.opt_real(row: Row, i: u64) -> Option<f64> {
+    match row.vals.get_cloned(i) {
+        .Some(DbVal.Real(n)) => .Some(n),
+        .Some(DbVal.Int(n)) => .Some(n.to_f64()),
+        _ => .None,
+    }
+}
+
+pub fn Row.real(row: Row, i: u64) -> f64 { row.opt_real(i) ?? 0.0 }
+
+pub fn Row.opt_text(row: Row, i: u64) -> Option<str> {
+    match row.vals.get_cloned(i) {
+        .Some(DbVal.Text(s)) => .Some(s),
+        _ => .None,
+    }
+}
+
+pub fn Row.text(row: Row, i: u64) -> str { row.opt_text(i) ?? "" }
+
+pub fn opt_int_or_null(v: Option<i64>) -> SqlParam {
+    match v { .Some(n) => SqlParam.Int(n), .None => SqlParam.Null }
+}
+
+pub fn opt_text_or_null(v: Option<str>) -> SqlParam {
+    match v { .Some(s) => SqlParam.Text(s.clone()), .None => SqlParam.Null }
+}
+
+pub fn opt_real_or_null(v: Option<f64>) -> SqlParam {
+    match v { .Some(n) => SqlParam.Real(n), .None => SqlParam.Null }
+}
+
+priv fn error_text(db: u64) -> str needs { Sqlite } {
+    let raw = Sqlite.sqlite3_errmsg(db)
+    raw.to_str() catch { std.Malformed { .. } => "sqlite error" }
+}
+
+pub fn open_db(path: str) -> u64 needs { Sqlite } fails { DbError } {
+    let handle = 0u64
+    provide { std.mem.Arena } {
+        let cpath = std.ffi.CStr.from_str(path) catch {
+            std.Malformed { .. } => fail DbError { msg: "invalid database path" },
+        }
+        let rc = Sqlite.sqlite3_open_v2(cpath, mut handle, 6, Option.None)
+        if rc != 0 {
+            let detail = if handle != 0 { error_text(handle) } else { "could not open database" }
+            if handle != 0 { let _ = Sqlite.sqlite3_close_v2(handle) }
+            fail DbError { msg: detail }
+        }
+    }
+    let _ = Sqlite.sqlite3_busy_timeout(handle, 5000)
+    handle
+}
+
+pub fn close_db(db: u64) needs { Sqlite } {
+    let _ = Sqlite.sqlite3_close_v2(db)
+}
+
+pub fn exec_sql(db: u64, sql: str) needs { Sqlite } fails { DbError } {
+    provide { std.mem.Arena } {
+        let c = std.ffi.CStr.from_str(sql) catch {
+            std.Malformed { .. } => fail DbError { msg: "invalid SQL text" },
+        }
+        let rc = Sqlite.sqlite3_exec(db, c, Option.None, Option.None, Option.None)
+        if rc != 0 { fail DbError { msg: error_text(db) } }
+    }
+}
+
+priv fn bind_all(stmt: u64, params: [SqlParam]) -> Result<(), DbError> needs { Sqlite } {
+    for i in 0..params.len() {
+        let idx = (i + 1).to_i32()
+        let rc = match params[i] {
+            SqlParam.Null => Sqlite.sqlite3_bind_null(stmt, idx),
+            SqlParam.Int(n) => Sqlite.sqlite3_bind_int64(stmt, idx, n),
+            SqlParam.Real(n) => Sqlite.sqlite3_bind_double(stmt, idx, n),
+            SqlParam.Text(s) => {
+                provide { std.mem.Arena } {
+                    let cs = std.ffi.CStr.from_str(s) catch {
+                        std.Malformed { .. } => return .Err(DbError { msg: "invalid bound text" }),
+                    }
+                    Sqlite.sqlite3_bind_text(stmt, idx, cs, -1, -1)
+                }
+            },
+        }
+        if rc != 0 { return .Err(DbError { msg: "failed to bind parameter" }) }
+    }
+    .Ok(())
+}
+
+pub fn exec_params(db: u64, sql: str, params: [SqlParam]) -> i64 needs { Sqlite } fails { DbError } {
+    let stmt = 0u64
+    provide { std.mem.Arena } {
+        let c = std.ffi.CStr.from_str(sql) catch {
+            std.Malformed { .. } => fail DbError { msg: "invalid SQL text" },
+        }
+        let rc = Sqlite.sqlite3_prepare_v2(db, c, -1, mut stmt, Option.None)
+        if rc != 0 { fail DbError { msg: error_text(db) } }
+    }
+    defer { let _ = Sqlite.sqlite3_finalize(stmt) }
+
+    match bind_all(stmt, params) { .Ok(()) => (), .Err(e) => fail e }
+    let rc = Sqlite.sqlite3_step(stmt)
+    if rc != 101 && rc != 100 { fail DbError { msg: error_text(db) } }
+    let changes = Sqlite.sqlite3_changes(db).to_i64()
+    changes
+}
+
+pub fn query_rows(db: u64, sql: str, params: [SqlParam]) -> Vec<Row> needs { Sqlite } fails { DbError } {
+    let stmt = 0u64
+    provide { std.mem.Arena } {
+        let c = std.ffi.CStr.from_str(sql) catch {
+            std.Malformed { .. } => fail DbError { msg: "invalid SQL text" },
+        }
+        let rc = Sqlite.sqlite3_prepare_v2(db, c, -1, mut stmt, Option.None)
+        if rc != 0 { fail DbError { msg: error_text(db) } }
+    }
+    defer { let _ = Sqlite.sqlite3_finalize(stmt) }
+
+    match bind_all(stmt, params) { .Ok(()) => (), .Err(e) => fail e }
+    let rows = Vec.new<Row>()
+    let cols = Sqlite.sqlite3_column_count(stmt)
+    loop {
+        let rc = Sqlite.sqlite3_step(stmt)
+        if rc == 101 { break }
+        if rc != 100 { fail DbError { msg: error_text(db) } }
+        let vals = Vec.with_capacity<DbVal>(cols.to_u64())
+        for col in 0..cols {
+            let kind = Sqlite.sqlite3_column_type(stmt, col)
+            let val = match kind {
+                1 => DbVal.Int(Sqlite.sqlite3_column_int64(stmt, col)),
+                2 => DbVal.Real(Sqlite.sqlite3_column_double(stmt, col)),
+                3 => {
+                    let txt = match Sqlite.sqlite3_column_text(stmt, col) {
+                        .Some(cs) => cs.to_str() ?? "",
+                        .None => "",
+                    }
+                    DbVal.Text(txt)
+                },
+                _ => DbVal.Null,
+            }
+            vals.push(val)
+        }
+        rows.push(Row { vals })
+    }
+    rows
+}
+
+pub fn last_id(db: u64) -> i64 needs { Sqlite } {
+    Sqlite.sqlite3_last_insert_rowid(db)
+}
+
+pub fn changes(db: u64) -> i64 needs { Sqlite } {
+    Sqlite.sqlite3_changes(db).to_i64()
+}
+
+

@@ -63,7 +63,8 @@ separate Share Extension target.
 
 ## Prerequisites
 
-- Node 22+ / pnpm 10+
+- Blood 0.0.24+ (build `photo-quest-capacitor` from `packages/capacitor/blood`, run it from the repository root)
+- Capacitor CLI + assets generator (`@capacitor/cli`, `@capacitor/assets`, external npm tools) and Node 22+ to run them
 - For Android: Android Studio, or the Android command-line tools plus JDK 21
   (`compileSdkVersion`/`targetSdkVersion` 35)
 - For iOS: macOS + Xcode
@@ -75,9 +76,9 @@ These are platform-specific and need native tooling, so they are generated
 locally and not committed:
 
 ```sh
-pnpm --filter @photo-quest/web build
-pnpm --filter @photo-quest/capacitor exec cap add android
-pnpm --filter @photo-quest/capacitor exec cap add ios
+(cd packages/web/blood && blood run photo_quest_web.main)   # from the repository root
+cap add android   # from packages/capacitor
+cap add ios       # from packages/capacitor
 ```
 
 Gradle needs JDK 21 as its JDK (`JAVA_HOME`); Android Studio 2026.x bundles
@@ -89,26 +90,29 @@ JDK 21 install if you open the generated project in Studio.
 Rebuild the web assets and copy them into the native project:
 
 ```sh
-pnpm --filter @photo-quest/capacitor sync
+./photo-quest-capacitor sync
 ```
 
-Or copy without a rebuild:
+Or copy without a rebuild (build web, then `cap copy` and patch):
 
 ```sh
-pnpm --filter @photo-quest/capacitor copy
+(cd packages/web/blood && blood run photo_quest_web.main)   # from the repository root
+(cd packages/capacitor && cap copy)
+./photo-quest-capacitor patch
 ```
 
 ## Run
 
 ```sh
-pnpm --filter @photo-quest/capacitor open:android
-pnpm --filter @photo-quest/capacitor open:ios
+cap open android  # from packages/capacitor
+cap open ios      # from packages/capacitor
 ```
 
 ## Build native packages
 
 ```sh
-pnpm --filter @photo-quest/capacitor build:android   # or build:ios
+./photo-quest-capacitor sync
+cap build android   # or: cap build ios (from packages/capacitor)
 ```
 
 ## Signed release build
@@ -124,7 +128,7 @@ script regenerates the native resources on every build; for debug builds run
 it by hand after adding the Android project or changing the artwork:
 
 ```sh
-pnpm --filter @photo-quest/capacitor assets
+capacitor-assets generate --android   # from packages/capacitor
 ```
 
 Create the signing key once (it is git-ignored; back it up — losing it prevents
@@ -151,8 +155,8 @@ the web assets, runs `cap sync`, and spawns the signer without a shell; the
 passwords appear in the spawned process arguments while it runs):
 
 ```sh
-pnpm --filter @photo-quest/capacitor release:android       # APK
-pnpm --filter @photo-quest/capacitor release:android:aab   # AAB for Play
+./photo-quest-capacitor release APK
+./photo-quest-capacitor release AAB
 ```
 
 Outputs: `android/app/build/outputs/apk/release/app-release-signed.apk` and
@@ -174,7 +178,7 @@ The Samsung Auto Blocker caveat in the command-line section below applies to
 either install. The AAB is not installed directly: upload it to Play Console
 as an internal-testing release, and Play re-signs and delivers the split APKs
 under the app signing key. Every Play upload must raise the version code, so
-bump `package.json`'s `version` before building: the release script writes
+bump `package.blood`'s `version` before building: the release script writes
 `versionCode` (MAJOR×10000 + MINOR×100 + PATCH) and `versionName` into
 `android/app/build.gradle`, since that project is regenerated from template
 defaults.
@@ -204,7 +208,7 @@ android sdk install build-tools/35.0.0
 Point `JAVA_HOME` at JDK 21, build, and sideload:
 
 ```sh
-pnpm --filter @photo-quest/capacitor sync
+./photo-quest-capacitor sync
 packages/capacitor/android/gradlew.bat -p packages/capacitor/android assembleDebug
 adb install -r packages/capacitor/android/app/build/outputs/apk/debug/app-debug.apk
 ```
@@ -253,7 +257,7 @@ origin, so a private-origin PWA means putting a TLS terminator in front of the
 server — Tailscale HTTPS, WireGuard + DNS-01, and similar — and serving the
 whole app through it. This project does not run or front TLS for the
 plain-HTTP server, so that path is not supported. Desktop stays installable at
-`http://localhost` (see `packages/tauri/README.md`); the wrapper is the
+`http://localhost` (see the desktop app section in the root README); the wrapper is the
 mobile install path.
 
 ## Known limitations
@@ -265,3 +269,4 @@ mobile install path.
   must be scanned from the desktop QR code or entered manually the first time.
 - Guest/public Wi-Fi with client isolation drops phone → server TCP; use a
   trusted network or WireGuard.
+

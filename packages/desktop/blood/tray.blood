@@ -1,0 +1,62 @@
+namespace photo_quest_desktop
+
+/// Tray menu entries shown for the desktop app.
+@derive(Copy, Eq)
+pub enum TrayAction {
+    Open
+    Logs
+    ToggleAutostart
+    About
+    Updates
+    Quit
+}
+
+/// Ordered label/action pairs for the tray menu.
+pub fn tray_items() -> Vec<(str, TrayAction)> {
+    [
+        ("Open Photo Quest", TrayAction.Open),
+        ("Server Logs", TrayAction.Logs),
+        ("Launch at Windows start", TrayAction.ToggleAutostart),
+        ("About", TrayAction.About),
+        ("Check for Updates", TrayAction.Updates),
+        ("Quit", TrayAction.Quit),
+    ]
+}
+
+/// Whether a window close request should hide to the tray instead of quitting.
+pub fn close_hides_to_tray(quitting: bool) -> bool {
+    !quitting
+}
+
+/// Autostart registry value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
+pub const AUTOSTART_KEY: str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run"
+pub const AUTOSTART_NAME: str = "Photo Quest"
+
+/// Build the command line written to the Run key / launcher.
+pub fn autostart_command(exe_path: str) -> str {
+    "\"${exe_path}\" --minimized"
+}
+
+/// Tray tooltip text for the app version.
+pub fn tray_tooltip(version: str) -> str {
+    "Photo Quest v${version}"
+}
+
+/// The desktop app version shown in About and the tray tooltip.
+pub const APP_VERSION: str = "1.0.0"
+
+pub fn about_text() -> str {
+    "Photo Quest v${APP_VERSION}\n\nNative Blood desktop app"
+}
+
+/// Launch-at-login state persisted in settings when toggled.
+pub fn next_autostart(current: bool) -> bool {
+    !current
+}
+
+/// Menu descriptions used by the Windows tray bridge.
+pub fn tray_labels() -> Vec<str> {
+    let labels = Vec.new<str>()
+    for item in tray_items() { labels.push(item.0.clone()) }
+    labels
+}

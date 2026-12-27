@@ -1,0 +1,51 @@
+namespace photo_quest_hash
+
+/// Read size per chunk for streamed SHA-256.
+const CHUNK_BYTES: u64 = 1_048_576
+
+/// Number of hex characters stored in `media.hash`.
+const HASH_HEX_LEN: u64 = 32
+
+/// Hash one path with SHA-256 over the full file contents, returning the first
+/// 32 hex characters of the digest.
+pub fn hash_file(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+
+    let hasher = std.crypto.Sha256.new()
+    let buf = std.bytes.Bytes.zeroed(CHUNK_BYTES)
+    loop {
+        buf.clear()
+        let n = std.sys.Fs.read_some(fd, mut buf)?
+        if n == 0 { break }
+        hasher.update(buf.view_of())
+    }
+
+    let digest = hasher.finish()
+    let out = ""
+    std.enc.push_hex(mut out, digest, HASH_HEX_LEN / 2)
+    out
+}
+
+test "hashes empty file" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("empty.bin", "")?
+        assert hash_file("empty.bin")? == "e3b0c44298fc1c149afbf4c8996fb924"
+    }
+}
+
+test "hashes known bytes" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("hello.txt", "hello")?
+        assert hash_file("hello.txt")? == "2cf24dba5fb0a30e26e83b2ac5b9e29e"
+    }
+}
+
+test "hashes across multiple read chunks" {
+    provide { std.sys.MemFs } {
+        let data = Vec.filled(1_048_577, 97u8)
+        std.sys.Fs.write("large.bin", data)?
+        assert hash_file("large.bin")? == "4a3f0c0c213adea174f9a3d4c1317731"
+    }
+}
+

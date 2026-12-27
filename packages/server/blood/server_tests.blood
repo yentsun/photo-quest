@@ -1,0 +1,76 @@
+namespace photo_quest_server
+
+test "filename dates accept separated date and time" {
+    assert parse_filename_date("IMG_20260813_172310724_BURST000.jpg") == .Some("2026-08-13T17:23:10.000Z")
+    assert parse_filename_date("clip.mp4") == .None
+}
+
+test "date arithmetic rolls over month and year" {
+    assert next_day("2026-12-31") == "2027-01-01"
+    assert is_date_only("2026-10-02")
+    assert !is_date_only("10/02/2026")
+}
+
+test "sqlite wrapper opens an in-memory database and round-trips rows" {
+    provide { Sqlite } {
+        let db = open_db(":memory:")?
+        defer close_db(db)
+        exec_sql(db, "CREATE TABLE t (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT)")?
+        let p: Vec<SqlParam> = [SqlParam.Text("hello")]
+        let _ = exec_params(db, "INSERT INTO t (name) VALUES (?)", p.view_of())?
+        assert last_id(db) == 1
+        let rows = query_rows(db, "SELECT id, name FROM t WHERE id = ?", [SqlParam.Int(1)])?
+        assert rows.len() == 1
+        assert rows[0].int(0) == 1
+        assert rows[0].text(1) == "hello"
+    }
+}
+
+test "effect config normalizes and clamps" {
+    let body = std.json.decode_value_bytes("{\"effectConfig\":{\"type\":\"rays\",\"center\":{\"x\":2,\"y\":-1},\"radius\":9,\"count\":99}}", 32)?
+    match normalize_effect_field(Option.Some(body)) {
+        .Some(.Some(json)) => {
+            assert json.contains("\"type\":\"rays\"")
+            assert json.contains("\"x\":1")
+            assert json.contains("\"y\":0")
+            assert json.contains("\"radius\":0.75")
+            assert json.contains("\"count\":24")
+        },
+        _ => assert false,
+    }
+}
+
+test "json helpers escape and build errors" {
+    assert json_error("bad") == "{\"error\":\"bad\"}"
+    let v = parse_json_body("{\"a\":1}")
+    assert v is .Some(_)
+    assert body_int(v, "a") == .Some(1)
+}
+
+test "upload names are sanitized" {
+    assert sanitize_file_name("..\\x/y<z>.mp4") == "y_z_.mp4"
+}
+
+test "transcode queue resumes paused jobs and skips ready videos" {
+    provide { Sqlite } {
+        let db = init_db(":memory:")?
+        defer close_db(db)
+        let pm: Vec<SqlParam> = [SqlParam.Text("/video.mkv"), SqlParam.Text("Video")]
+        let _ = exec_params(db, "INSERT INTO media (path, title, type, status) VALUES (?, ?, 'video', 'ready')", pm.view_of())?
+        let media_id = last_id(db)
+        assert transcode_now(db, media_id) is .None
+        let pj: Vec<SqlParam> = [SqlParam.Int(media_id)]
+        let _ = exec_params(db, "INSERT INTO jobs (media_id, type, status) VALUES (?, 'transcode', 'paused')", pj.view_of())?
+        let job_id = last_id(db)
+        assert queue_transcode_job(db, media_id) == .Some(job_id)
+        let rows = query_rows(db, "SELECT status FROM jobs WHERE id = ?", [SqlParam.Int(job_id)])?
+        assert rows[0].text(0) == "pending"
+        let _ = exec_params(db, "UPDATE media SET status = 'probed' WHERE id = ?", pj.view_of())?
+        assert transcode_now(db, media_id) == .Some(job_id)
+        let _ = exec_params(db, "UPDATE jobs SET status = 'completed' WHERE id = ?", [SqlParam.Int(job_id)])?
+        match transcode_now(db, media_id) {
+            .Some(next_id) => assert next_id != job_id,
+            .None => assert false,
+        }
+    }
+}

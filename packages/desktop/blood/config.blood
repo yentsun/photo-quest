@@ -1,0 +1,129 @@
+namespace photo_quest_desktop
+
+/// Ports read from the workspace `config.json`, with the same defaults the
+/// server uses (`7837` API, `7838` web dev server).
+pub struct Ports {
+    pub server_port: u16
+    pub web_port: u16
+}
+
+pub const DEFAULT_SERVER_PORT: u16 = 7837
+pub const DEFAULT_WEB_PORT: u16 = 7838
+pub const RELEASES_URL: str = "https://github.com/yentsun/photo-quest/releases"
+
+/// Read `serverPort` and `webappPort` from a config file's JSON text.
+pub fn parse_ports(raw: str) -> Ports {
+    let v = std.json.decode_value_bytes(raw, 32) catch { _ => return Ports { server_port: DEFAULT_SERVER_PORT, web_port: DEFAULT_WEB_PORT } }
+    Ports {
+        server_port: port_or(v.clone(), "serverPort", DEFAULT_SERVER_PORT),
+        web_port: port_or(v, "webappPort", DEFAULT_WEB_PORT),
+    }
+}
+
+priv fn port_or(v: std.json.Value, key: str, fallback: u16) -> u16 {
+    match val_field(v, key) {
+        .Some(n) => match val_i64(n) {
+            .Some(p) if p > 0 && p <= 65535 => p.to_u16(),
+            _ => fallback,
+        },
+        .None => fallback,
+    }
+}
+
+/// Read config from `<root>/config.json`; missing or invalid files fall back to defaults.
+pub fn read_config(root: str) -> Ports needs { std.sys.Fs } {
+    let path = photo_quest_shared.path_join(root, "config.json")
+    let raw = std.sys.Fs.read_text(path) catch { _ => return Ports { server_port: DEFAULT_SERVER_PORT, web_port: DEFAULT_WEB_PORT } }
+    parse_ports(raw)
+}
+
+/// Where the desktop app keeps its settings and logs (`%APPDATA%\Photo Quest`).
+pub fn app_data_dir() -> str needs { std.sys.Env } {
+    match std.sys.Env.var("APPDATA") {
+        .Some(dir) => photo_quest_shared.path_join(dir, "Photo Quest"),
+        .None => "Photo Quest",
+    }
+}
+
+pub fn settings_path(app_data: str) -> str {
+    photo_quest_shared.path_join(app_data, "settings.json")
+}
+
+pub fn log_path(app_data: str) -> str {
+    photo_quest_shared.path_join(photo_quest_shared.path_join(app_data, "logs"), "photo-quest.log")
+}
+
+pub fn val_field(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    match v {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                if keys[i] == key { return .Some(values[i].clone()) }
+            }
+            .None
+        },
+        _ => .None,
+    }
+}
+
+pub fn val_str(v: std.json.Value) -> Option<str> {
+    match v {
+        .Str { value } => .Some(value.clone()),
+        _ => .None,
+    }
+}
+
+pub fn val_bool(v: std.json.Value) -> Option<bool> {
+    match v {
+        .Bool { value } => .Some(value),
+        _ => .None,
+    }
+}
+
+pub fn val_i64(v: std.json.Value) -> Option<i64> {
+    match v {
+        .Number { value } => {
+            let parsed = std.num.parse_i64(value.text) catch {
+                std.Malformed { .. } => return Option.None,
+                std.Overflow { .. } => return Option.None,
+            }
+            Option.Some(parsed)
+        },
+        _ => .None,
+    }
+}
+
+/// Desktop settings stored in `settings.json`.
+pub struct Settings {
+    pub launch_at_login: bool
+    pub library_path: Option<str>
+}
+
+pub fn read_settings(path: str) -> Settings needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read_text(path) catch { _ => return Settings { launch_at_login: false, library_path: Option.None } }
+    let trimmed = raw.trim()
+    let v = std.json.decode_value_bytes(trimmed, 32) catch { _ => return Settings { launch_at_login: false, library_path: Option.None } }
+    Settings {
+        launch_at_login: match val_field(v.clone(), "launchAtLogin") { .Some(b) => val_bool(b) ?? false, .None => false },
+        library_path: match val_field(v, "libraryPath") { .Some(s) => val_str(s), .None => Option.None },
+    }
+}
+
+/// Write settings via a sibling temp file so a concurrent reader (the server's
+/// `/library/connect`) never sees a half-written file.
+pub fn write_settings(path: str, s: Settings) needs { std.sys.Fs } {
+    let b = std.bytes.Bytes.new()
+    b.push_str("{\n  \"launchAtLogin\": ")
+    b.push_str(if s.launch_at_login { "true" } else { "false" })
+    if s.library_path is .Some(lib) {
+        b.push_str(",\n  \"libraryPath\": ")
+        std.json.push_str(mut b, lib)
+    }
+    b.push_str("\n}\n")
+    let raw = b.to_str() ?? "{}"
+    std.sys.write_text(path, raw) catch { _ => () }
+}
+
+
+
+
+

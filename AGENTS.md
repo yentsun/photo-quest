@@ -6,76 +6,81 @@ This file provides guidance to coding agents when working with code in this repo
 
 - **Never use `cd`** in shell commands. Run everything from the working directory.
 - **Never use absolute paths** in shell commands.
-- Use `npx kill-port <port>` to free occupied ports (not netstat/lsof).
-- When killing ports before launch: kill the ports defined in `packages/shared/config.js` (`serverPort` and `webappPort`).
-- Tests use `test()` / `t.test()` / `t.assert` pattern (node:test). No `describe`/`it`, no standalone `assert` module.
-- Kojo requires **v9+** (`functionsDir` was added in v9, v8 only has `serviceDir`).
-- Reference `F:\Projects\SimpleCrew\mono\packages\backend\` for correct kojo setup patterns.
-- **Use modular components** — Never use raw HTML elements (`<button>`, `<input>`, etc.) in page components. Always use the reusable UI components from `components/ui/` (Button, IconButton, Modal, etc.).
+- Blood tests use `test "..." { assert ... }` blocks under `*_tests.blood` or inline in a module.
+- Blood compiler is 0.0.24 (`blood` on PATH, or set `BLOOD_BIN`).
 
 ## Commands
 
-- `pnpm install` — Install all workspace dependencies
-- `pnpm dev` — Run all packages (web + server + worker) in parallel
-- `pnpm dev:web` — Build the web app and serve `dist` statically with **no API proxy** (port from `config.webappPort`); the app must connect to the server via the Connect screen
-- `pnpm --filter @photo-quest/web dev` — Vite dev server (HMR, proxies the API — the app is same-origin)
-- `pnpm dev:server` — Node HTTP server (port from `config.serverPort`)
-- `pnpm dev:worker` — Worker process
-- `pnpm build` — Production build of web package
-- `pnpm --filter @photo-quest/server test` — Run server tests
-- `pnpm --filter @photo-quest/mcp test` — Run MCP server tests
-- `pnpm mcp` — Start the MCP server (stdio)
-- `pnpm dev:desktop` — Tauri desktop app in dev (workspace server + Vite + WebView2 window)
-- `pnpm desktop:build` — Build web and the Tauri NSIS installer
+Use the Blood workspace CLI in `tools/blood` (build once with
+`blood build photo_quest_cli.main -o photo-quest-cli`):
+
+- `./photo-quest-cli test` — run every package's Blood tests
+- `./photo-quest-cli build` — build web `dist/` and desktop resources
+- `./photo-quest-cli start` (or `dev:server`) — build and start the server
+- `./photo-quest-cli mcp` — build and start the MCP stdio server
+- `./photo-quest-cli desktop` — build resources and start the desktop app
+- `./photo-quest-cli desktop:build` — build web, server and desktop resources
+- `(cd packages && blood test photo_quest_<name>)` — run one package's tests
+  (`shared`, `worker`, `server`, `mcp`, `web`, `desktop`, `capacitor`)
+- `(cd packages/web/blood && blood run photo_quest_web.main)` — build the web
+  client (`packages/web/dist`)
+- `(cd packages/<pkg>/blood && blood pkg fetch)` — fetch that package's Blood deps
 
 ## Architecture
 
-Plex-like media library app. pnpm workspace monorepo.
+Plex-like media library app. Blood workspace monorepo (`packages/workspace.blood`).
 
 ### packages/shared
-Shared constants, SQLite schema definitions, route maps. No runtime dependencies. Imported by all other packages.
+Shared constants, SQLite schema definitions, route maps and path helpers, all in
+`blood/shared.blood` and `blood/paths.blood`. No runtime dependencies.
 
 ### packages/web
-React 18 PWA built with Vite + Tailwind CSS. Uses React Router v6 for client routing. State management via React Context + `useReducer` in `globalContext.js`. Vite proxies `/media`, `/stream`, `/jobs`, `/scans` requests to the API server.
+Blood web client (`pkg/ui` + `pkg/ui.web`). `blood/main.blood` builds
+`dist/`: static files from `public/`, `index.html`, `manifest.webmanifest`,
+`sw.js` (offline shell cache), a small `host.js` entry, the `pkg/ui.web` JS
+host modules and `surface.wasm` compiled from `wasm.blood` (the exported
+`open_surface`/`step_surface`/`read_surface_*` ABI). `logic.blood`, `api.blood`,
+`config.blood`, `ui.blood` hold the client state, API helpers and shell.
 
 ### packages/server
-Uses [kojo v9](https://github.com/yentsun/kojo) (event-driven microservice framework) with Node.js `http` module. Database via Node.js built-in `node:sqlite` (DatabaseSync) with WAL mode for concurrent access.
-
-Kojo structure:
-- `ops/` — Flat business logic functions loaded via `functionsDir: 'ops'`. Accessed as `kojo.ops.functionName()`. Use `function()` syntax (not arrow) to receive `[kojo, logger]` via `this`.
-- `endpoints/` — Subscribers loaded via `subsDir: 'endpoints'`. Each file is named `XX_method_path.js` (e.g. `10_get_media.js`). Endpoints register routes via `kojo.ops.addHttpRoute(config, handler)`.
-- `ops/requestMiddleware.js` — HTTP server creation, CORS, URLPattern-based route dispatch, request logging.
-- `ops/addHttpRoute.js` — Route registration op that compiles URLPattern and pushes to routes table.
-- `src/db.js` — SQLite database init (node:sqlite DatabaseSync, WAL mode)
-- `src/sse.js` — SSE client management and broadcast
-- `boot.js` — Entry point. Initialises kojo, db, loads ops/endpoints, starts HTTP server.
-
-### packages/tauri
-Windows desktop shell (Rust/Tauri + WebView2): tray icon, server supervisor, and a native app window loading the locally served web client. `build.mjs` bundles the server, web dist, Node runtime, sharp and ffmpeg/ffprobe into `resources/` for the installer; in dev it spawns the workspace server and Vite.
+Blood HTTP API server (`blood/server.blood` and ops modules) using the `http`
+package, SQLite via `winsqlite3`/`sqlite3` FFI (`sqlite.blood`), SSE job events
+and static hosting of `../web/dist`.
 
 ### packages/worker
-Independent Node.js process that polls the SQLite job queue. Uses Node.js built-in `node:sqlite` for database access. Pipeline: `ffprobe` (probe metadata) → `ffmpeg` (transcode to MP4 H.264/AAC). Communicates with server via shared SQLite database file (`packages/server/photo-quest.db`) with WAL mode for concurrent access.
+Blood media probing/transcoding worker (`blood/media.blood`), run by the
+server's pipeline.
 
 ### packages/mcp
-Stdio MCP server that exposes the HTTP API as tools (media search, tags, folders, jobs, duplicate listing and merge, failed media, storage, scan, tag and like actions). Talks to a running server via `PHOTO_QUEST_URL` (default: the configured `serverPort` from `config.json`, 7837 unless changed); never opens the database directly.
+Stdio MCP server written in Blood (`pkg/mcp` + `pkg/mcp.stdio`). Exposes the
+HTTP API as tools (media search, tags, folders, jobs, duplicate listing and
+merge, failed media, storage, scan, tag and like actions). Talks to a running
+server via `PHOTO_QUEST_URL` (default: the configured `serverPort`, 7837 unless
+changed); never opens the database directly.
 
-### API Endpoints
-- `GET /media` — List all media
-- `GET /media/:id` — Get single media
-- `POST /media/scan` — Scan directory (body: `{ "path": "/absolute/dir" }`)
-- `DELETE /media/:id` — Remove media
-- `GET /stream/:id` — Stream video (HTTP Range supported)
-- `GET /jobs` — List all jobs
-- `GET /jobs/events` — SSE for real-time job updates
-- `GET /failed` — List broken media (missing/unreadable file or failed processing), grouped by hash
+### packages/desktop
+Native Blood desktop shell (`pkg/ui` + `ui.app`): settings/logs in
+`%APPDATA%\Photo Quest`, server supervisor with port wait, tray menu
+definitions and window shell. `photo-quest-cli desktop:build` writes
+`resources/photo-quest.exe`, the server binary and `revision.txt`.
+
+### packages/capacitor
+Capacitor mobile shell with Blood release/share helpers under `blood/`
+(Android version codes, release output paths, manifest checks, share queue)
+and the generated Android/iOS projects from `cap add`.
+
+### tools/blood
+`photo_quest_cli` workspace command line used by developers and CI.
 
 ## Releasing
 
-- Bump the `version` field in all 7 `package.json` files (root, web, server, shared, mcp, tauri, capacitor) and `packages/tauri/src-tauri/tauri.conf.json` + `Cargo.toml` to the new version.
+- Bump the `version` field in every `package.blood` (packages and `tools/blood`).
 - Update the changelog in `docs/` with change notes.
-- Commit with the version number as the message (e.g. `0.6.0`), push to master.
-- Create an annotated tag `v<version>` (e.g. `git tag -a v0.6.0 -m "0.6.0"`), push the tag.
-- The GitHub Actions `build.yml` workflow triggers on `v*` tags: validates version consistency across all `package.json` files, builds the Tauri desktop installer, and publishes it to GitHub Releases.
+- Commit with the version number as the message (e.g. `1.0.0`), push to master.
+- Create an annotated tag `v<version>` (e.g. `git tag -a v1.0.0 -m "1.0.0"`), push the tag.
+- The GitHub Actions `build.yml` workflow triggers on `v*` tags: validates version
+  consistency across all `package.blood` files, builds the desktop resources, and
+  publishes `resources/photo-quest.exe` to GitHub Releases.
 
 ## Glossary
 

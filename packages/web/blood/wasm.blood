@@ -1,0 +1,234 @@
+namespace photo_quest_web
+
+/// The browser surface held by the wasm host. `pkg/ui.web`'s `window.js` opens
+/// one window per page and calls the host ABI (`open_surface`, `step_surface`,
+/// `read_surface_*`, `edit_surface`, `close_surface`); this module exposes the
+/// Blood-side wrapper used by those exports.
+pub struct SurfaceBox {
+    pub app: AppState
+    pub surface: ui.web.Surface<Msg>
+}
+
+/// Opens a browser surface for the app (`initial_state`).
+pub fn open(width: f32, height: f32, reduced: bool) -> Option<SurfaceBox> {
+    Option.Some(SurfaceBox {
+        app: initial_state(),
+        surface: ui.web.Surface.open<Msg>(width, height, reduced),
+    })
+}
+
+/// Steps a surface that holds its app inside the `ui.App` impl.
+pub fn step_with<A: ui.App<Msg>>(mut surface: ui.web.Surface<Msg>, mut app: A, now_ns: u64, kind: u32, mods: u32, a: i32, b: i32, mut out: [u32]) -> u32 {
+    let h = surface.step(mut app, now_ns, kind, mods, a, b)
+    ui.web.write_header(h, mut out)
+}
+
+fn draw_app(s: AppState, mut v: ui.View<Msg>) {
+    app_draw(s, mut v)
+}
+
+fn on_app(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    on(mut s, move msg, mut cmds)
+    cmds
+}
+
+/// Exported surface ABI for `pkg/ui.web`'s `window.js`.
+@export("open_surface")
+pub fn open_surface(width: f32, height: f32, reduced: u32) -> u64 {
+    match open(width, height, reduced != 0u32) {
+        .Some(box) => std.hot.box_new<SurfaceBox>(move box),
+        .None => 0u64,
+    }
+}
+
+@export("close_surface")
+pub fn close_surface(handle: u64) -> u32 {
+    if handle == 0u64 { return 0u32 }
+    std.hot.box_drop<SurfaceBox>(handle)
+    1u32
+}
+
+@export("step_surface")
+pub fn step_surface(handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i32, mut header: [u32], header_words: u64) -> u32 {
+    if handle == 0u64 || header_words < ui.web.HEADER_WORDS || header.len() < ui.web.HEADER_WORDS {
+        return 0u32
+    }
+    match std.hot.try_box_take<SurfaceBox>(handle) {
+        .Some(box) => {
+            let h = box.surface.step_with(mut box.app, now_ns, kind, mods, a, b, draw_app, on_app)
+            std.hot.box_put<SurfaceBox>(handle, move box)
+            ui.web.write_header(h, mut header)
+        },
+        .None => 0u32,
+    }
+}
+
+@export("edit_surface")
+pub fn edit_surface(handle: u64, id: u64, now_ns: u64, basis: u64, command: u32, anchor: u32, caret: u32, data: [u8]) -> u32 {
+    if handle == 0u64 { return 0u32 }
+    match std.hot.try_box_take<SurfaceBox>(handle) {
+        .Some(box) => {
+            let ok = box.surface.edit_with(mut box.app, id, now_ns, basis, command, anchor, caret, data, draw_app, on_app)
+            std.hot.box_put<SurfaceBox>(handle, move box)
+            if ok { 1u32 } else { 0u32 }
+        },
+        .None => 0u32,
+    }
+}
+
+@export("read_surface_quads")
+pub fn read_surface_quads(handle: u64, mut out: [ui.engine.QuadInst]) -> u32 {
+    if handle == 0u64 { return 0u32 }
+    match std.hot.try_box_take<SurfaceBox>(handle) {
+        .Some(box) => {
+            let n = ui.web.Surface.copy_quads(box.surface, mut out)
+            std.hot.box_put<SurfaceBox>(handle, move box)
+            n
+        },
+        .None => 0u32,
+    }
+}
+
+@export("read_surface_tris")
+pub fn read_surface_tris(handle: u64, mut out: [ui.engine.TriInst]) -> u32 {
+    if handle == 0u64 { return 0u32 }
+    match std.hot.try_box_take<SurfaceBox>(handle) {
+        .Some(box) => {
+            let n = ui.web.Surface.copy_tris(box.surface, mut out)
+            std.hot.box_put<SurfaceBox>(handle, move box)
+            n
+        },
+        .None => 0u32,
+    }
+}
+
+@export("read_surface_icons")
+pub fn read_surface_icons(handle: u64, mut out: [ui.engine.IconRun]) -> u32 {
+    if handle == 0u64 { return 0u32 }
+    match std.hot.try_box_take<SurfaceBox>(handle) {
+        .Some(box) => {
+            let n = ui.web.Surface.copy_icons(box.surface, mut out)
+            std.hot.box_put<SurfaceBox>(handle, move box)
+            n
+        },
+        .None => 0u32,
+    }
+}
+
+@export("read_surface_runs")
+pub fn read_surface_runs(handle: u64, mut out: [ui.engine.TextRun]) -> u32 {
+    if handle == 0u64 { return 0u32 }
+    match std.hot.try_box_take<SurfaceBox>(handle) {
+        .Some(box) => {
+            let n = ui.web.Surface.copy_runs(box.surface, mut out)
+            std.hot.box_put<SurfaceBox>(handle, move box)
+            n
+        },
+        .None => 0u32,
+    }
+}
+
+@export("read_surface_glyphs")
+pub fn read_surface_glyphs(handle: u64, mut out: [ui.engine.GlyphInst]) -> u32 {
+    if handle == 0u64 { return 0u32 }
+    match std.hot.try_box_take<SurfaceBox>(handle) {
+        .Some(box) => {
+            let n = ui.web.Surface.copy_glyphs(box.surface, mut out)
+            std.hot.box_put<SurfaceBox>(handle, move box)
+            n
+        },
+        .None => 0u32,
+    }
+}
+
+@export("read_surface_strokes")
+pub fn read_surface_strokes(handle: u64, mut out: [ui.engine.StrokeInst]) -> u32 {
+    if handle == 0u64 { return 0u32 }
+    match std.hot.try_box_take<SurfaceBox>(handle) {
+        .Some(box) => {
+            let n = ui.web.Surface.copy_strokes(box.surface, mut out)
+            std.hot.box_put<SurfaceBox>(handle, move box)
+            n
+        },
+        .None => 0u32,
+    }
+}
+
+@export("read_surface_images")
+pub fn read_surface_images(handle: u64, mut out: [ui.engine.ImageInst]) -> u32 {
+    if handle == 0u64 { return 0u32 }
+    match std.hot.try_box_take<SurfaceBox>(handle) {
+        .Some(box) => {
+            let n = ui.web.Surface.copy_images(box.surface, mut out)
+            std.hot.box_put<SurfaceBox>(handle, move box)
+            n
+        },
+        .None => 0u32,
+    }
+}
+
+@export("read_surface_clips")
+pub fn read_surface_clips(handle: u64, mut out: [ui.engine.ClipRect]) -> u32 {
+    if handle == 0u64 { return 0u32 }
+    match std.hot.try_box_take<SurfaceBox>(handle) {
+        .Some(box) => {
+            let n = ui.web.Surface.copy_clips(box.surface, mut out)
+            std.hot.box_put<SurfaceBox>(handle, move box)
+            n
+        },
+        .None => 0u32,
+    }
+}
+
+@export("read_surface_text")
+pub fn read_surface_text(handle: u64, mut out: [u8]) -> u32 {
+    if handle == 0u64 { return 0u32 }
+    match std.hot.try_box_take<SurfaceBox>(handle) {
+        .Some(box) => {
+            let n = ui.web.Surface.copy_text(box.surface, mut out)
+            std.hot.box_put<SurfaceBox>(handle, move box)
+            n
+        },
+        .None => 0u32,
+    }
+}
+
+@export("read_surface_controls")
+pub fn read_surface_controls(handle: u64, mut out: [ui.engine.A11yNode]) -> u32 {
+    if handle == 0u64 { return 0u32 }
+    match std.hot.try_box_take<SurfaceBox>(handle) {
+        .Some(box) => {
+            let n = ui.web.Surface.copy_controls(box.surface, mut out)
+            std.hot.box_put<SurfaceBox>(handle, move box)
+            n
+        },
+        .None => 0u32,
+    }
+}
+
+@export("read_surface_names")
+pub fn read_surface_names(handle: u64, mut out: [u8]) -> u32 {
+    if handle == 0u64 { return 0u32 }
+    match std.hot.try_box_take<SurfaceBox>(handle) {
+        .Some(box) => {
+            let n = ui.web.Surface.copy_names(box.surface, mut out)
+            std.hot.box_put<SurfaceBox>(handle, move box)
+            n
+        },
+        .None => 0u32,
+    }
+}
+
+@export("read_surface_surfaces")
+pub fn read_surface_surfaces(handle: u64, mut out: [ui.web.SurfaceWire]) -> u32 {
+    if handle == 0u64 { return 0u32 }
+    match std.hot.try_box_take<SurfaceBox>(handle) {
+        .Some(box) => {
+            let n = ui.web.Surface.copy_surfaces(box.surface, mut out)
+            std.hot.box_put<SurfaceBox>(handle, move box)
+            n
+        },
+        .None => 0u32,
+    }
+}
+

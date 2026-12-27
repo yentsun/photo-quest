@@ -1,0 +1,62 @@
+namespace photo_quest_mcp
+
+pub const SERVER_NAME: str = "photo-quest"
+pub const SERVER_VERSION: str = "1.0.0"
+
+/// Build the MCP server session with the Photo Quest catalog.
+pub fn create_session() -> Result<mcp.Session, mcp.Error> {
+    let catalog = build_catalog() catch { e => return .Err(e) }
+    let config = mcp.Session.Config.new(SERVER_NAME.clone(), SERVER_VERSION.clone())
+    let session = mcp.Session.new(config, move catalog) catch { e => return .Err(e) }
+    .Ok(session)
+}
+
+/// Drive one MCP session over stdio until the client closes the pipe.
+pub fn serve() -> u8 needs { std.sys.Stdio, std.sys.Env, http.Client } {
+    let session = match create_session() {
+        .Ok(s) => s,
+        .Err(e) => {
+            std.sys.Stdio.eprintln("photo-quest-mcp: ${e.message}")
+            return 1
+        },
+    }
+    let runner = mcp.stdio.Runner.new()
+    let running = true
+    let code = 0u8
+    while running {
+        let step = runner.next(mut session) catch {
+            e => {
+                std.sys.Stdio.eprintln("photo-quest-mcp: ${e.message}")
+                code = 1
+                return code
+            },
+        }
+        match step {
+            .Some(ev) => {
+                match move ev {
+                    .CallTool(call) => {
+                        let result = call_tool(call)
+                        let _ = session.reply_tool(call.id, move result)
+                    },
+                    _ => (),
+                }
+                runner.flush(mut session) catch {
+                    e => {
+                        std.sys.Stdio.eprintln("photo-quest-mcp: ${e.message}")
+                        return 1
+                    },
+                }
+            },
+            .None => running = false,
+        }
+    }
+    code
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
+    let base = base_url_from_env()
+    std.sys.Stdio.eprintln("photo-quest-mcp connected to ${base}")
+    provide { http.Client.Host } {
+        serve()
+    }
+}

@@ -1,0 +1,46 @@
+namespace photo_quest_capacitor
+
+test "manifest camera permission is added once" {
+    let manifest = "<manifest><application></application></manifest>"
+    assert !manifest_has_camera(manifest)
+    let patched = add_camera_permission(manifest) ?? assert false
+    assert manifest_has_camera(patched)
+    assert patched.contains(camera_permission_line())
+    let twice = add_camera_permission(patched) ?? assert false
+    assert twice == patched
+    assert add_camera_permission("<manifest>") is .None
+}
+
+test "share target filters are inserted before the activity closing tag" {
+    let manifest = "<manifest>\n    <activity>\n        <intent-filter>\n            <action android:name=\"android.intent.action.MAIN\" />\n        </intent-filter>\n    </activity>\n</manifest>"
+    assert !manifest.contains("android.intent.action.SEND")
+    let patched = add_share_target(manifest) ?? assert false
+    assert patched.contains("android.intent.action.SEND")
+    assert patched.contains("android.intent.action.SEND_MULTIPLE")
+    let activity_at = patched.find("</activity>") ?? 0u64
+    let send_at = patched.find("android.intent.action.SEND_MULTIPLE") ?? 0u64
+    assert activity_at > send_at
+    let twice = add_share_target(patched) ?? assert false
+    assert twice == patched
+    assert add_share_target("<manifest><activity></manifest>") is .None
+}
+
+test "ios camera description is inserted into the top dict" {
+    let plist = "<plist><dict>\n\t<key>CFBundleName</key>\n\t<string>Photo Quest</string>\n</dict>\n</plist>"
+    assert !plist_has_camera(plist)
+    let patched = add_ios_camera(plist) ?? assert false
+    assert plist_has_camera(patched)
+    assert patched.contains("<key>NSCameraUsageDescription</key>")
+    let twice = add_ios_camera(patched) ?? assert false
+    assert twice == patched
+    assert add_ios_camera("<plist></plist>") is .None
+}
+
+test "gradle version fields are rewritten" {
+    let gradle = "android {\n    defaultConfig {\n        versionCode 1\n        versionName \"1.0.0\"\n    }\n}\n"
+    let patched = patch_gradle_version(gradle, 10203u32, "1.2.3")
+    assert patched.contains("versionCode 10203")
+    assert patched.contains("versionName \"1.2.3\"")
+    assert gradle_has_version(patched, 10203u32, "1.2.3")
+    assert !gradle_has_version(patched, 1u32, "1.0.0")
+}
