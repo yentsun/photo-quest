@@ -1,0 +1,2 @@
+namespace photo_quest_web
+pub fn main() -> u8 { 0 }

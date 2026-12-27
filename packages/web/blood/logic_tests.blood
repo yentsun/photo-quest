@@ -1,0 +1,180 @@
+namespace photo_quest_web
+
+test "parseServerAddress adds http and the default port to a bare address" {
+    assert (parse_server_address("192.168.1.50", 7837) ?? "") == "http://192.168.1.50:7837/"
+    assert (parse_server_address("  localhost  ", 7837) ?? "") == "http://localhost:7837/"
+}
+
+test "parseServerAddress keeps an explicit port and scheme" {
+    assert (parse_server_address("192.168.1.50:9000", 7837) ?? "") == "http://192.168.1.50:9000/"
+    assert (parse_server_address("https://home.example:8443", 7837) ?? "") == "https://home.example:8443/"
+}
+
+test "parseServerAddress never adds the plain port to HTTPS or overrides a named port" {
+    assert (parse_server_address("https://home.example", 7837) ?? "") == "https://home.example/"
+    assert (parse_server_address("https://home.example:443", 7837) ?? "") == "https://home.example:443/"
+    assert (parse_server_address("http://192.168.1.50:80", 7837) ?? "") == "http://192.168.1.50:80/"
+}
+
+test "parseServerAddress handles IPv6 hosts" {
+    assert (parse_server_address("[::1]", 7837) ?? "") == "http://[::1]:7837/"
+    assert (parse_server_address("[::1]:9000", 7837) ?? "") == "http://[::1]:9000/"
+}
+
+test "parseServerAddress drops path, query and hash" {
+    assert (parse_server_address("http://192.168.1.50:7837/media/12?x=1#top", 7837) ?? "") == "http://192.168.1.50:7837/"
+}
+
+test "parseServerAddress leaves the port out when no default is supplied" {
+    assert (parse_server_address("192.168.1.50", 0) ?? "") == "http://192.168.1.50/"
+}
+
+test "loopback detection" {
+    assert is_loopback_url("http://localhost:7837/")
+    assert is_loopback_url("http://127.0.0.1:7837/")
+    assert !is_loopback_url("http://192.168.1.50:7837/")
+}
+
+test "formatBytes matches the panel formatting" {
+    assert format_bytes(Option.Some(512), 1) == "512 B"
+    assert format_bytes(Option.Some(1572864), 1) == "1.5 MB"
+    assert format_bytes(Option.None, 1) == "—"
+    assert format_bytes(Option.Some(-1), 1) == "—"
+}
+
+test "title compare is numeric and case-insensitive" {
+    assert compare_titles("img2", "img10") < 0
+    assert compare_titles("IMG10", "img10") == 0
+    assert compare_titles("a", "b") < 0
+}
+
+test "applySort orders by filename and promotes cover" {
+    let a = MediaItem { id: 1, title: "b.jpg", path: "/x/b.jpg", media_type: "image", date_taken: "", created_at: "", likes: 0 }
+    let b = MediaItem { id: 2, title: "a10.jpg", path: "/x/a10.jpg", media_type: "image", date_taken: "", created_at: "", likes: 0 }
+    let c = MediaItem { id: 3, title: "a2.jpg", path: "/x/a2.jpg", media_type: "image", date_taken: "", created_at: "", likes: 0 }
+    let out = apply_sort([a.clone(), b.clone(), c.clone()], "filename")
+    assert out[0].title == "a2.jpg"
+    assert out[1].title == "a10.jpg"
+    assert out[2].title == "b.jpg"
+    let cover = MediaItem { id: 4, title: "Cover.jpg", path: "/x/cover.jpg", media_type: "image", date_taken: "", created_at: "", likes: 0 }
+    let out2 = apply_sort([a.clone(), cover.clone(), c.clone()], "date")
+    assert out2[0].title == "Cover.jpg"
+}
+
+test "day grouping keeps one bucket per day" {
+    let items: Vec<MediaItem> = [
+        MediaItem { id: 1, title: "a", path: "/a", media_type: "image", date_taken: "2025-05-01T10:00:00Z", created_at: "", likes: 0 },
+        MediaItem { id: 2, title: "b", path: "/b", media_type: "image", date_taken: "", created_at: "2025-05-02 09:00:00", likes: 0 },
+        MediaItem { id: 3, title: "c", path: "/c", media_type: "image", date_taken: "2025-05-01T11:00:00Z", created_at: "", likes: 0 },
+    ]
+    let groups = group_media_by_day(items)
+    assert groups.len() == 2
+    assert groups[0].key == "2025-05-01"
+    assert groups[0].items.len() == 2
+    assert groups[1].key == "2025-05-02"
+}
+
+test "timeline load transition flags" {
+    let t = load_transition("2025-05-01", "2025-05-02", "all", 3, "2025-05-01", "2025-05-02", "all", 4)
+    assert !t.filters_changed
+    assert t.signal_changed
+    let t2 = load_transition("2025-05-01", "2025-05-02", "all", 3, "2025-05-01", "", "all", 3)
+    assert t2.filters_changed
+}
+
+test "settle days request ignores stale and unmounted responses" {
+    let stale = settle_days_request(Settle { mounted: true, current: false, filters_changed: false, days_loaded: false, ok: true, rows: [1], error_flag: false })
+    assert !stale.apply
+    let bg_err = settle_days_request(Settle { mounted: true, current: true, filters_changed: false, days_loaded: true, ok: false, rows: Vec.new<i64>(), error_flag: true })
+    assert bg_err.apply
+    assert !bg_err.set_error
+    let ok = settle_days_request(Settle { mounted: true, current: true, filters_changed: false, days_loaded: false, ok: true, rows: [2, 3], error_flag: false })
+    assert ok.set_days
+    assert ok.days.len() == 2
+}
+
+test "canExtendDays allows collapsed or non-empty last section" {
+    assert can_extend_days(1, 3, true, true, false)
+    assert can_extend_days(1, 3, true, false, true)
+    assert !can_extend_days(1, 3, true, false, false)
+    assert !can_extend_days(3, 3, true, true, false)
+}
+
+test "thumbnail helpers" {
+    assert thumb_cache_key(5, Option.None, "") == "same-origin:5"
+    assert thumb_cache_key(5, Option.Some(0), "http://x") == "http://x:5_0"
+    let s = thumb_dimensions(800, 600, 400)
+    assert s.width == 400
+    assert s.height == 300
+    assert thumb_dimensions(100, 50, 400).width == 100
+    assert thumb_key_matches_id("same-origin:10", 10)
+    assert !thumb_key_matches_id("same-origin:10", 1)
+}
+
+test "connect candidates hide unreachable loopback entries in native" {
+    let none = select_connect_candidates([ProbedServer { url: "http://localhost:7837/", reachable: false }], Vec.new<str>(), true)
+    assert none.len() == 0
+    let known: Vec<str> = ["http://localhost:7837/", "http://192.168.1.50:7837/"]
+    let out = select_connect_candidates(
+        [ProbedServer { url: "http://localhost:7837/", reachable: false }, ProbedServer { url: "http://192.168.1.50:7837/", reachable: false }],
+        known,
+        true,
+    )
+    assert out.len() == 1
+    assert out[0].url == "http://192.168.1.50:7837/"
+    assert !out[0].reachable
+    let reached = select_connect_candidates([ProbedServer { url: "http://lan:7837/", reachable: true }], Vec.new<str>(), false)
+    assert reached.len() == 1
+    assert reached[0].reachable
+}
+
+test "state reducer helpers" {
+    let s = initial_state()
+    apply_settings_loaded(mut s, 7, "{\"theme\":\"dark\"}")
+    assert s.settings_loaded
+    assert s.self_id == 7
+    apply_error(mut s, Option.Some("boom"), 500)
+    assert s.error_status == 500
+    apply_error(mut s, Option.None, 0)
+    assert s.error_message is .None
+    apply_toast(mut s, Option.Some("saved"), "info")
+    assert s.toast_message is .Some("saved")
+    bump_refresh(mut s)
+    assert s.refresh_signal == 1
+}
+
+test "media cache keeps optimistic edits" {
+    let cache = MediaCache { items: Vec.new<MediaItem>() }
+    let item = MediaItem { id: 9, title: "a", path: "/a", media_type: "image", date_taken: "", created_at: "", likes: 3 }
+    cache_put(mut cache, item.clone())
+    assert (cache_get(cache, 9) ?? item.clone()).likes == 3
+    let stale = MediaItem { id: 9, title: "a", path: "/a", media_type: "image", date_taken: "", created_at: "", likes: 0 }
+    assert merge_cached_edits(stale, cache_get(cache, 9)).likes == 3
+    assert merge_cached_edits(item.clone(), Option.None).likes == 3
+}
+
+test "magnifier clamps translated media inside the viewport" {
+    let media = MediaBox { left: 0.0, top: 0.0, width: 100.0, height: 50.0 }
+    let viewport = MediaBox { left: 0.0, top: 0.0, width: 200.0, height: 100.0 }
+    let m = clamp_magnifier(media, viewport, -50.0, -25.0, 3.0)
+    assert m.x == -50.0
+    assert m.y == -25.0
+    assert m.scale == 3.0
+    assert is_video_control_press(300.0, 200.0, 270.0)
+    assert !is_video_control_press(300.0, 200.0, 200.0)
+}
+
+test "api helpers substitute ids and encode queries" {
+    assert substitute_id(route_path("mediaById"), 5) == "/media/5"
+    assert encode_query([("search", "sun set"), ("empty", ""), ("limit", "10")]) == "?search=sun+set&limit=10"
+    let list = parse_media_list("{\"total\":2,\"items\":[{\"id\":1,\"title\":\"a\"},{\"id\":2,\"title\":\"b\"}]}")
+    assert list.total == 2
+    assert list.items.len() == 2
+    assert tags_body([" keep ", "keep", "sky", "   "]) == "{\"tags\":[\"keep\",\"sky\"]}"
+    assert scan_body("/media/x") == "{\"path\":\"/media/x\"}"
+    assert likes_label(1) == "1 like"
+    assert likes_label(2) == "2 likes"
+}
+
+
+

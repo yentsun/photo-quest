@@ -1,0 +1,21 @@
+namespace photo_quest_web
+
+/// The browser surface held by the wasm host. `pkg/ui.web`'s `window.js` opens
+/// one window per page and calls the host ABI (`open_surface`, `step_surface`,
+/// `read_surface_*`, `edit_surface`, `close_surface`); this module exposes the
+/// Blood-side wrapper used by those exports.
+pub struct SurfaceBox {
+    pub app: AppState
+    pub surface: ui.web.Surface<Msg>
+}
+
+/// Opens the browser surface for the host.
+pub fn open(width: f32, height: f32, reduced: bool) -> Option<SurfaceBox> {
+    Option.Some(SurfaceBox { app: initial_state(), surface: ui.web.Surface.open<Msg>(width, height, reduced) })
+}
+
+/// Steps a surface that holds its app inside the `ui.App` impl.
+pub fn step_with<A: ui.App<Msg>>(mut surface: ui.web.Surface<Msg>, mut app: A, now_ns: u64, kind: u32, mods: u32, a: i32, b: i32, mut out: [u32]) -> u32 {
+    let h = surface.step(mut app, now_ns, kind, mods, a, b)
+    ui.web.write_header(h, mut out)
+}

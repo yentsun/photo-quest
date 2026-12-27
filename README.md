@@ -161,7 +161,7 @@ pnpm test
 packages/
   shared/    - Shared constants, schema, routes (Blood source -> generated JS data)
   server/    - HTTP API server (kojo + node:sqlite) + scan worker thread
-  web/       - React PWA (Vite)
+  web/       - Blood web client (pkg/ui.web)
   mcp/       - Model Context Protocol server (stdio, proxies the HTTP API)
   tauri/     - Optional desktop app: tray + native WebView2 window (spawns the server)
   capacitor/ - Mobile wrapper (Android/iOS install path)
@@ -189,3 +189,4 @@ packages/
 ## License
 
 MIT
+

@@ -35,6 +35,8 @@ packages/shared/blood/bin/
 packages/shared/blood/.blood/
 packages/mcp/blood/bin/
 packages/mcp/blood/.blood/
+packages/web/blood/bin/
+packages/web/blood/.blood/
 
 # Built executables
 *.exe

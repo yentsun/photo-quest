@@ -151,3 +151,4 @@ jobs:
           path: packages/tauri/src-tauri/target/release/bundle/nsis/*.exe
           if-no-files-found: warn
           retention-days: 7
+

@@ -1,0 +1,108 @@
+namespace photo_quest_web
+
+/// Port of the local Photo Quest server used by the SPA when no override is set.
+pub const SERVER_PORT: u16 = 7837
+
+/// Key used to persist the last navigation path in session storage.
+pub const NAV_STORAGE_KEY: str = "photoquest.nav"
+
+/// Normalise a server address to `scheme://host[:port]/`, dropping path/query/hash.
+pub fn normalize_server_url(value: str) -> Option<str> {
+    let parsed = std.url.parse_view(value) catch { _ => return .None }
+    let scheme = if std.text.eq_ignore_ascii_case(parsed.scheme, "https") {
+        "https"
+    } else if std.text.eq_ignore_ascii_case(parsed.scheme, "http") {
+        "http"
+    } else {
+        return .None
+    }
+    if parsed.host.len() == 0 || parsed.userinfo.len() > 0 { return .None }
+    let port = parsed.port
+    let out = "${scheme}://${parsed.host}"
+    let full = match port {
+        .Some(p) => "${out}:${p}/",
+        .None => "${out}/",
+    }
+    Option.Some(full)
+}
+
+/// Whether a URL points at loopback (`localhost`, `127.0.0.1`, `::1`).
+pub fn is_loopback_url(url: str) -> bool {
+    let parsed = std.url.parse_view(url) catch { std.Malformed { .. } => return false }
+    let host = parsed.host
+    std.text.eq_ignore_ascii_case(host, "localhost")
+        || host == "127.0.0.1"
+        || host == "[::1]"
+        || host == "::1"
+}
+
+/// Whether a URL names a port explicitly (`:443` counts even though it is default).
+pub fn has_explicit_port(value: str) -> bool {
+    let scheme_at = value.find("://") ?? return false
+    let rest = value[scheme_at + 3..value.len()]
+    let end = rest.find("/") ?? rest.len()
+    let end = if rest[..end].contains("?") { rest.find("?") ?? end } else { end }
+    let end = if rest[..end].contains("#") { rest.find("#") ?? end } else { end }
+    let authority = rest[0..end]
+    let host = match (authority.find("@") ?? 999999) {
+        i if i < authority.len() => authority[i + 1..authority.len()],
+        _ => authority,
+    }
+    if host.starts_with("[") {
+        let close = host.find("]") ?? return false
+        let tail = host[close + 1..host.len()]
+        if tail.len() < 2 || tail.byte(0) != ':' { return false }
+        return is_digits(tail[1..tail.len()])
+    }
+    match (host.find(":") ?? 999999) {
+        colon if colon < host.len() => is_digits(host[colon + 1..host.len()]),
+        _ => false,
+    }
+}
+
+priv fn is_digits(s: str) -> bool {
+    if s.len() == 0 { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < '0' || b > '9' { return false }
+    }
+    true
+}
+
+/// Parse a user-entered server address into a base origin, filling in `http://`
+/// and the default port for bare inputs. Returns `None` when unparseable.
+pub fn parse_server_address(input: str, default_port: u16) -> Option<str> {
+    let value = std.text.trim(input)
+    if value.len() == 0 { return .None }
+    let with_scheme = if has_scheme(value) { value } else { "http://${value}" }
+    let parsed = std.url.parse_view(with_scheme) catch { _ => return .None }
+    let is_http = std.text.eq_ignore_ascii_case(parsed.scheme, "http")
+    let is_https = std.text.eq_ignore_ascii_case(parsed.scheme, "https")
+    if !is_http && !is_https { return .None }
+    if parsed.host.len() == 0 { return .None }
+    let port = parsed.port
+    if is_http && default_port > 0 && !has_explicit_port(with_scheme) && port is .None {
+        return .Some("http://${parsed.host}:${default_port}/")
+    }
+    match port {
+        .Some(p) => .Some("${parsed.scheme}://${parsed.host}:${p}/"),
+        .None => .Some("${parsed.scheme}://${parsed.host}/"),
+    }
+}
+
+priv fn has_scheme(value: str) -> bool {
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        if b == ':' {
+            return i + 2 < value.len() && value.byte(i + 1) == '/' && value.byte(i + 2) == '/'
+        }
+        let alpha = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+        let digit = b >= '0' && b <= '9'
+        if i == 0 && !alpha { return false }
+        if !alpha && !digit && b != '+' && b != '-' && b != '.' { return false }
+    }
+    false
+}
+
+
+
