@@ -74,3 +74,18 @@ test "transcode queue resumes paused jobs and skips ready videos" {
         }
     }
 }
+
+test "library json reports the open database path and item count" {
+    provide { Sqlite } {
+        let db = init_db(":memory:")?
+        defer close_db(db)
+        let p: Vec<SqlParam> = [SqlParam.Text("/media/a.jpg"), SqlParam.Text("a"), SqlParam.Text("/media")]
+        let _ = exec_params(db, "INSERT INTO media (path, title, folder, type, status) VALUES (?, ?, ?, 'image', 'ready')", p.view_of())?
+        let res = library_json(db, "C:\\pq\\photo-quest.db")
+        assert res.status == 200u16
+        assert res.body.contains("\"path\":\"C:\\\\pq\\\\photo-quest.db\"")
+        assert res.body.contains("\"name\":\"photo-quest.db\"")
+        assert res.body.contains("\"dir\":\"C:\\\\pq\"")
+        assert res.body.contains("\"items\":1")
+    }
+}

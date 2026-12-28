@@ -493,13 +493,14 @@ priv fn tick_jobs(db: u64, slot: std.sync.Mutex<Option<ActiveJob>>) needs { Sqli
     }
 }
 
-pub layer JobTicker(db: u64): http.Ticker
+pub layer JobTicker(state: std.sync.Shared<std.sync.Mutex<ServerState>>): http.Ticker
     needs { Sqlite, http.SseHub, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio }
 {
     let slot: std.sync.Mutex<Option<ActiveJob>> = std.sync.Mutex.new(Option.None)
     defer stop_ticker(move slot)
 
     fn on_tick(_now_ms: u64) -> http.TickAction {
+        let db = std.sync.Shared.with_mutex(state, |mut inner: ServerState| -> u64 { inner.db })
         tick_jobs(db, slot)
         http.TickAction.Continue
     }

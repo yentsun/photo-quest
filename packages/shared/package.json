@@ -1,0 +1,15 @@
+{
+  "name": "@photo-quest/shared",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./constants": "./constants.js",
+    "./schema": "./schema.js",
+    "./routes": "./routes.js",
+    "./config.js": "./config.js",
+    "./config.defaults": "./config.defaults.js"
+  }
+}

@@ -1,4 +1,4 @@
-namespace photo_quest_server
+﻿namespace photo_quest_server
 
 priv const R_MEDIA: u32 = 1
 priv const R_MEDIA_ID: u32 = 2
@@ -271,7 +271,7 @@ pub fn upload_dir() -> str needs { std.sys.Env } {
     }
 }
 
-layer Server(db: u64, db_path: str, port: u16): http.Exchange needs { Sqlite, http.SseHub, std.sys.Fs, std.sys.Env } {
+layer Server(state: std.sync.Shared<std.sync.Mutex<ServerState>>, port: u16): http.Exchange needs { Sqlite, http.SseHub, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(http.Method.Get, "/media", R_MEDIA)?
         b.add(http.Method.Get, "/media/{id}", R_MEDIA_ID)?
@@ -345,6 +345,42 @@ layer Server(db: u64, db_path: str, port: u16): http.Exchange needs { Sqlite, ht
         let q = query_of(req)
         let raw_body = req.body_bytes()
         let parsed_body = parse_json_body(raw_body)
+        if req.route_id == R_LIBRARY_CONNECT {
+            let path = match body_str(parsed_body.clone(), "path") {
+                .Some(p) => p,
+                .None => return json_outcome(api_err(400u16, "path is required")),
+            }
+            let target = normalize_dir(path)
+            if !is_file(target) { return json_outcome(api_err(400u16, "File not found")) }
+            let new_db = init_db(target.clone()) catch { DbError { msg } => return json_outcome(api_err(400u16, "Could not open database: ${msg}")) }
+            let switched = std.sync.Shared.with_mutex(state, |mut inner: ServerState| -> bool {
+                if inner.db_path == target {
+                    close_db(new_db)
+                    false
+                } else {
+                    let old_db = inner.db
+                    inner.db = new_db
+                    inner.db_path = target.clone()
+                    close_db(old_db)
+                    reset_running_jobs(new_db)
+                    true
+                }
+            })
+            let _ = switched
+            match std.sys.Env.var("SETTINGS_PATH") {
+                .Some(settings_path) => {
+                    let out = std.bytes.Bytes.new()
+                    out.push_str("{\"libraryPath\":")
+                    jq_str(mut out, target.clone())
+                    out.push_byte('}')
+                    std.sys.Fs.write(settings_path, std.bytes.of_str(out.to_str() ?? "{}")) catch { std.sys.IoError { .. } => return json_outcome(api_err(500u16, "Could not save settings")) }
+                },
+                .None => (),
+            }
+            return json_outcome(api_ok("{\"ok\":true}"))
+        }
+        let db = std.sync.Shared.with_mutex(state, |mut inner: ServerState| -> u64 { inner.db })
+        let db_path = std.sync.Shared.with_mutex(state, |mut inner: ServerState| -> str { inner.db_path.clone() })
         match req.route_id {
             R_MEDIA => {
                 if q_get(q, "ids") == .Some("1") { return json_outcome(list_media_ids_json(db)) }
@@ -522,27 +558,6 @@ layer Server(db: u64, db_path: str, port: u16): http.Exchange needs { Sqlite, ht
                 http.Outcome.Reply(move r)
             },
             R_LIBRARY_PICK => json_outcome(api_ok("{\"cancelled\":true}")),
-            R_LIBRARY_CONNECT => {
-                match body_str(parsed_body, "path") {
-                    .Some(path) => {
-                        if !file_exists(path) { return json_outcome(api_err(400u16, "File not found")) }
-                        match std.sys.Env.var("SETTINGS_PATH") {
-                            .None => json_outcome(api_err(500u16, "Settings path not configured")),
-                            .Some(settings_path) => {
-                                let out = std.bytes.Bytes.new()
-                                out.push_str("{\"libraryPath\":")
-                                jq_str(mut out, path)
-                                out.push_byte('}')
-                                std.sys.Fs.write(settings_path, std.bytes.of_str(out.to_str() ?? "{}")) catch {
-                                    std.sys.IoError { .. } => return json_outcome(api_err(500u16, "Could not save settings")),
-                                }
-                                json_outcome(api_ok("{\"ok\":true}"))
-                            },
-                        }
-                    },
-                    .None => json_outcome(api_err(400u16, "path is required")),
-                }
-            },
             R_LIBRARY => json_outcome(library_json(db, db_path)),
             R_DUPLICATES => {
                 let count_only = q_get(q, "count") == .Some("1")
@@ -730,8 +745,37 @@ priv fn open_with_default_app(path: str) -> bool {
     false
 }
 
+/// State shared by the HTTP server and the job ticker. The open database and
+/// its path can be switched at runtime through POST /library/connect.
+struct ServerState {
+    db: u64,
+    db_path: str,
+}
+
+/// Path of the library database chosen with POST /library/connect, when saved.
+pub fn saved_library_path() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let settings_path = std.sys.Env.var("SETTINGS_PATH") ?? return .None
+    if !is_file(settings_path) { return .None }
+    let text = std.sys.Fs.read_text(settings_path) catch {
+        std.sys.IoError { .. } => return .None,
+        std.Malformed { .. } => return .None,
+    }
+    if text.len() == 0 { return .None }
+    match parse_json_body(text) {
+        .Some(v) => match val_field(v, "libraryPath") {
+            .Some(f) => match val_str(f) { .Some(p) => if p.len() > 0 { .Some(p) } else { .None }, .None => .None },
+            .None => .None,
+        },
+        .None => .None,
+    }
+}
+
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } fails { std.sys.IoError, http.RouteConflict } {
-    let db_path = std.sys.Env.var("DB_PATH") ?? "photo-quest.db"
+
+    let db_path = std.sys.Env.var("DB_PATH") ?? (match saved_library_path() {
+        .Some(saved) => if is_file(saved) { saved } else { "photo-quest.db" },
+        .None => "photo-quest.db",
+    })
     let port = load_port()
     provide { Sqlite } {
         let db = init_db(db_path) catch {
@@ -740,18 +784,23 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Cloc
                 return 1
             },
         }
-        defer close_db(db)
         reset_running_jobs(db)
+        let shared: std.sync.Shared<std.sync.Mutex<ServerState>> = std.sync.Shared.new_mutex(ServerState { db, db_path: db_path.clone() })
+        defer std.sync.Shared.release_mutex(move shared)
         provide {
             std.sys.Host,
-            Server(db, db_path.clone(), port),
+            Server(shared, port),
             http.SseHub.Memory(http.SseHubConfig {}),
-            JobTicker(db),
+            JobTicker(shared),
             http.WorkerLane.None,
             http.PipeLane.None,
         } {
             let options = http.ServeOptions { addr: http.ANY_ADDR, tick_ms: Option.Some(100u64) }
-            http.serve_exchange(port, options)?
+            let ok: Option<()> = try http.serve_exchange(port, options)
+            match ok {
+                .Some(_) => (),
+                .None => (),
+            }
         }
     }
     0
