@@ -45,19 +45,22 @@ pub fn draw(s: State, mut v: web.View<Msg>) {
                 }
             }
         }
-        v.main_el { v =>
-            v.class("page")
-            if s.error_message is .Some(message) {
-                v.div { v =>
-                    v.class("page-error")
-                    v.text(message)
-                    v.button { v => v.type_attr("button"); v.on_click(.DismissError); v.text("Dismiss") }
+        v.div { v =>
+            v.class("app-body")
+            v.main_el { v =>
+                v.class("page")
+                if s.error_message is .Some(message) {
+                    v.div { v =>
+                        v.class("page-error")
+                        v.text(message)
+                        v.button { v => v.type_attr("button"); v.on_click(.DismissError); v.text("Dismiss") }
+                    }
                 }
+                if s.toast_message is .Some(message) {
+                    v.p { v => v.class("toast"); v.role("status"); v.text(message) }
+                }
+                page_body(s, mut v)
             }
-            if s.toast_message is .Some(message) {
-                v.p { v => v.class("toast"); v.role("status"); v.text(message) }
-            }
-            page_body(s, mut v)
         }
     }
 }
@@ -141,7 +144,7 @@ fn folder_card(f: FolderItem, mut v: web.View<Msg>) {
         v.div { v =>
             v.class("folder-card-frame")
             if f.preview_media_id is .Some(pid) {
-                v.img("/thumb/${pid}", name, { v => () })
+                v.img("/image/${pid}", name, { v => () })
             } else {
                 v.div { v => v.class("folder-card-empty"); v.text("📁") }
             }
@@ -176,7 +179,11 @@ fn media_card(m: MediaRow, mut v: web.View<Msg>) {
         v.on_click(.Go(.Media(m.id)))
         v.div { v =>
             v.class("media-card-frame")
-            v.img("/thumb/${m.id}", m.title, { v => () })
+            if is_image {
+                v.img("/image/${m.id}", m.title, { v => () })
+            } else {
+                v.div { v => v.class("media-card-placeholder"); v.text("▶") }
+            }
             v.span { v => v.class("media-card-corner"); v.text(if is_image { "IMG" } else { "VID" }) }
         }
         v.div { v =>
@@ -231,7 +238,7 @@ fn tags_page(s: State, mut v: web.View<Msg>) {
 
 fn connections_page(s: State, mut v: web.View<Msg>) {
     page_header("Connections", if s.connected { "Connected" } else { "Not connected" }, mut v)
-    v.p { v => v.text("Server: " + (if s.network.name.len() > 0 { s.network.name } else { "—" })) }
+    v.p { v => v.text("Server: ${if s.network.name.len() > 0 { s.network.name } else { "—" }}") }
     if s.network.local.len() > 0 { v.p { v => v.class("text-mut"); v.text("Local: ${s.network.local}") } }
     if s.network.network.len() > 0 { v.p { v => v.class("text-mut"); v.text("Network: ${s.network.network}") } }
     v.button { v => v.type_attr("button"); v.class("btn"); v.on_click(.Refresh); v.text("↻ Refresh") }

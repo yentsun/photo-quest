@@ -21,7 +21,7 @@ pub fn load_route(mut s: State, mut cmds: web.Cmds<Msg>) {
         .Folder(id) => {
             s.active_folder = id
             let r = start_load(mut s, .MediaList)
-            cmds.fetch_get(r, folder_media_url(id))
+            cmds.fetch_get(r, folder_media_url(s, id))
         },
         .Tags => {
             let r = start_load(mut s, .Tags)
@@ -35,12 +35,12 @@ pub fn load_route(mut s: State, mut cmds: web.Cmds<Msg>) {
     }
 }
 
-fn folder_media_url(id: i64) -> str {
-    let f = find_folder_dummy(id)
-    "/media?limit=60&sort=date&folder_id=${id}"
+fn folder_media_url(s: State, id: i64) -> str {
+    match find_folder(s, id) {
+        .Some(f) => "/media?limit=60&sort=date&folder=${f.path}",
+        .None => "/media?limit=60&sort=date",
+    }
 }
-
-fn find_folder_dummy(id: i64) -> i64 { id }
 
 /// First call: wire popstate and start loading the active route.
 pub fn init(mut s: State, mut cmds: web.Cmds<Msg>) {
@@ -105,7 +105,7 @@ pub fn on(mut s: State, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>) -
 }
 
 /// Host events: fetch replies and history navigation.
-pub fn notify(mut s: State, ev: web.HostEvent, mut cmds: web.Cmds<Msg>) -> bool {
+pub fn notify(mut s: State, move ev: web.HostEvent, mut cmds: web.Cmds<Msg>) -> bool {
     match move ev {
         .FetchOk(req_id, reply) => {
             let Some(load) = take_load(mut s, req_id) else { return false }
@@ -149,7 +149,7 @@ fn finish_load(mut s: State, kind: LoadKind, reply: web.FetchReply) {
             s.media = rows
             s.media_total = total
             if s.route is .Liked { s.counts.liked = total }
-            if s.route is .Timeline { s.counts.library = total }
+            if s.route is .Timeline || s.route is .Dashboard { s.counts.library = total }
             s.connected = true
             s.loading = false
         },

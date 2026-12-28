@@ -1,7 +1,7 @@
 namespace photo_quest_web
 
 /// Client-side routes (matching master's React Router paths).
-@derive(Copy, Eq)
+@derive(Copy, Eq, Show)
 pub enum Route {
     Dashboard
     Timeline

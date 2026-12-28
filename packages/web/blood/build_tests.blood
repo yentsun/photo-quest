@@ -4,9 +4,9 @@ test "spa shell declares the blood-web island mount" {
     let html = index_html()
     assert html.contains("data-bw-island=\"app\"")
     assert html.contains("data-bw-src=\"/app.wasm\"")
-    assert html.contains("/blood-dom.min.js")
+    assert html.contains("data-bw-mode=\"mount\"")
+    assert html.contains("/blood-dom.js")
     assert html.contains("/index.css")
-    assert html.contains("<div id=\"app\"")
 }
 
 test "manifest and service worker describe the offline shell" {
@@ -16,5 +16,5 @@ test "manifest and service worker describe the offline shell" {
     let sw = service_worker()
     assert sw.contains("photo-quest-v2")
     assert sw.contains("/app.wasm")
-    assert sw.contains("/blood-dom.min.js")
+    assert sw.contains("/blood-dom.js")
 }
