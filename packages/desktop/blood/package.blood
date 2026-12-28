@@ -9,8 +9,14 @@ Package {
         Dep { name: "photo_quest_shared", source: .Path { path: "../../shared/blood" }, caps: [.Env, .Fs] }
     ]
     ffi: Ffi {
-        symbols: ["shell32_*", "advapi32_*", "user32_*"]
+        symbols: ["ShellExecuteW", "shell32_*", "advapi32_*", "user32_*"]
         windows: Link { libs: ["shell32", "advapi32", "user32"] }
+    }
+    windows: Windows {
+        icon: "tray-icon.ico"
+        product: "Photo Quest"
+        description: "Photo Quest desktop"
+        company: "Photo Quest"
     }
 }
 

@@ -22,8 +22,8 @@ Use the Blood workspace CLI in `tools/blood` (build once with
 - `./photo-quest-cli desktop:build` — build web, server and desktop resources
 - `(cd packages && blood test photo_quest_<name>)` — run one package's tests
   (`shared`, `worker`, `server`, `mcp`, `web`, `desktop`, `capacitor`)
-- `(cd packages/web/blood && blood run photo_quest_web.main)` — build the web
-  client (`packages/web/dist`)
+- `pnpm --filter @photo-quest/web build` — build the React web client
+  (`packages/web/dist`)
 - `(cd packages/<pkg>/blood && blood pkg fetch)` — fetch that package's Blood deps
 
 ## Architecture
@@ -59,10 +59,12 @@ server via `PHOTO_QUEST_URL` (default: the configured `serverPort`, 7837 unless
 changed); never opens the database directly.
 
 ### packages/desktop
-Native Blood desktop shell (`pkg/ui` + `ui.app`): settings/logs in
-`%APPDATA%\Photo Quest`, server supervisor with port wait, tray menu
-definitions and window shell. `photo-quest-cli desktop:build` writes
-`resources/photo-quest.exe`, the server binary and `revision.txt`.
+Native Blood desktop shell: settings/logs in `%APPDATA%\Photo Quest`, server
+supervisor with port wait, tray menu definitions and tray icon. It starts the
+bundled server and opens the web app in the default browser (`--minimized`
+skips the browser). `photo-quest-cli desktop:build` writes
+`resources/photo-quest.exe`, the server binary, the built `web/dist`,
+`config.json`, `tray-icon.ico`/`tray-icon.png` and `revision.txt`.
 
 ### packages/capacitor
 Capacitor mobile shell with Blood release/share helpers under `blood/`

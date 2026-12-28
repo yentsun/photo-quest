@@ -1,0 +1,25 @@
+namespace photo_quest_desktop
+
+/// Minimal Shell32 shim for opening a URL in the default browser. `hwnd` and
+/// the return value are Win32 pointers carried as `u64`.
+extern service Shell32 {
+    fn ShellExecuteW(
+        hwnd: u64,
+        operation: std.ffi.CStr,
+        file: std.ffi.CStr,
+        parameters: Option<std.ffi.CStr>,
+        directory: Option<std.ffi.CStr>,
+        show_cmd: i32,
+    ) -> u64 = "ShellExecuteW"
+}
+
+/// Open `url` in the system default browser. Returns true when the shell
+/// accepted the request (ShellExecuteW result > 32).
+pub fn open_url(url: str) -> bool needs { Shell32 } {
+    provide { std.mem.Arena } {
+        let op = std.ffi.CStr.from_str("open") catch { std.Malformed { .. } => return false }
+        let target = std.ffi.CStr.from_str(url) catch { std.Malformed { .. } => return false }
+        let r = Shell32.ShellExecuteW(0u64, op, target, Option.None, Option.None, 1i32)
+        r > 32u64
+    }
+}

@@ -1,4 +1,4 @@
-namespace photo_quest_cli
+﻿namespace photo_quest_cli
 
 /// Workspace command line for Photo Quest. Run from the repository root:
 /// `photo-quest-cli <command>`. The tool shells out to the Blood compiler
@@ -30,6 +30,13 @@ fn bstr(s: str) -> std.bytes.Bytes {
     let b = std.bytes.Bytes.new()
     b.push_str(s)
     b
+}
+
+fn join_path(a: str, b: str) -> str {
+    let sep = if std.os.target() is .Windows { "\\" } else { "/" }
+    if a.len() == 0 { return b.clone() }
+    if a.ends_with("/") || a.ends_with("\\") { return "${a}${b}" }
+    "${a}${sep}${b}"
 }
 
 fn blood_bin() -> str needs { std.sys.Env } {
@@ -86,18 +93,75 @@ pub fn build_all() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.s
     build_desktop()
 }
 
-/// Build the web `dist/` folder with the `photo-quest-web` CLI.
+fn pnpm_bin() -> str needs { std.sys.Env } {
+    match std.sys.Env.var("PNPM_BIN") {
+        .Some(v) => {
+            if v.len() > 0 { return v }
+        },
+        .None => (),
+    }
+    if std.os.target() is .Windows { "pnpm.cmd" } else { "pnpm" }
+}
+
+/// Build the React web `dist/` folder with pnpm + Vite.
 fn build_web() -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
-    let code = run_blood("packages/web/blood", ["run", "photo_quest_web.main"])
+    let argv = Vec.new<std.bytes.Bytes>()
+    argv.push(bstr(if std.os.target() is .Windows { "cmd.exe" } else { "sh" }))
+    if std.os.target() is .Windows {
+        argv.push(bstr("/c"))
+        argv.push(bstr("pnpm.cmd --filter @photo-quest/web build"))
+    } else {
+        argv.push(bstr("-c"))
+        argv.push(bstr("pnpm --filter @photo-quest/web build"))
+    }
+    let cmd = std.sys.RawCommand.new(move argv)
+    let exit = std.sys.run_raw_inherit(cmd, inherit_opts()) catch {
+        std.sys.IoError { .. } => return false,
+    }
+    let code = match exit {
+        .Code { code } => code,
+        _ => 1,
+    }
     if code != 0 { return false }
-    let ok = std.sys.Fs.exists("packages/web/dist/surface.wasm") catch {
+    let ok = std.sys.Fs.exists("packages/web/dist/index.html") catch {
         std.sys.IoError { .. } => false,
     }
     if !ok {
-        std.sys.Stdio.eprintln("photo-quest-cli: web build did not produce packages/web/dist/surface.wasm")
+        std.sys.Stdio.eprintln("photo-quest-cli: web build did not produce packages/web/dist/index.html")
         return false
     }
     true
+}
+
+/// Recursively copy a directory tree into `dest` (created if missing).
+fn copy_tree(from: str, dest: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.make_dir_all(dest) catch { std.sys.IoError { .. } => return false }
+    let entries = std.sys.Fs.list(from) catch { std.sys.IoError { .. } => return false }
+    for e in entries {
+        let src = join_path(from, e.name.clone())
+        let dst = join_path(dest, e.name.clone())
+        match e.kind {
+            .Dir => {
+                if !copy_tree(src, dst) { return false }
+            },
+            .File => {
+                if !copy_file(src, dst) { return false }
+            },
+            _ => (),
+        }
+    }
+    true
+}
+
+fn copy_file(from: str, dest: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.copy_file(from, dest) catch { std.sys.IoError { .. } => return false }
+    true
+}
+
+fn copy_if_exists(from: str, dest: str) -> bool needs { std.sys.Fs } {
+    let exists = std.sys.Fs.exists(from) catch { std.sys.IoError { .. } => false }
+    if !exists { return true }
+    copy_file(from, dest)
 }
 
 /// Build the desktop executable, server and web client into
@@ -109,11 +173,24 @@ pub fn build_desktop() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, s
     }
     let desktop_exe = if std.os.target() is .Windows { "photo-quest.exe" } else { "photo-quest" }
     let server_exe = if std.os.target() is .Windows { "photo-quest-server.exe" } else { "photo-quest-server" }
-    let code = run_blood("packages/desktop/blood", ["build", "photo_quest_desktop.main", "-o", "${resources}/${desktop_exe}"])
+    let code = run_blood("packages/desktop/blood", ["build", "photo_quest_desktop.main", "-o", "../../desktop/resources/${desktop_exe}"])
     if code != 0 { return code }
-    let code = run_blood("packages/server/blood", ["build", "photo_quest_server.main", "-o", "${resources}/${server_exe}"])
+    let code = run_blood("packages/server/blood", ["build", "photo_quest_server.main", "-o", "../../desktop/resources/${server_exe}"])
     if code != 0 { return code }
     if !build_web() { return 1 }
+    let web_dest = join_path(resources, "web/dist")
+    if !copy_tree("packages/web/dist", web_dest) {
+        std.sys.Stdio.eprintln("photo-quest-cli: could not bundle web/dist")
+        return 1
+    }
+    for name in ["tray-icon.ico", "tray-icon.png"] {
+        if !copy_if_exists(join_path("packages/server", name), join_path(resources, name)) {
+            std.sys.Stdio.eprintln("photo-quest-cli: could not bundle ${name}")
+            return 1
+        }
+    }
+    let _ = copy_if_exists("config.example.json", join_path(resources, "config.json"))
+    let _ = copy_if_exists("config.json", join_path(resources, "config.json"))
     let revision = git_revision() ?? "unknown"
     write_text("${resources}/revision.txt", "${revision}\n")
     std.sys.Stdio.eprintln("photo-quest-cli: resources ready in ${resources} (${revision})")

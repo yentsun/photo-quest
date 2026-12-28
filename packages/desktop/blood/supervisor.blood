@@ -67,7 +67,15 @@ pub fn server_command(plan: LaunchPlan) -> std.sys.Command {
 /// Start the server process, detached from the desktop window.
 pub fn spawn_server(plan: LaunchPlan) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
     let cmd = server_command(plan)
-    try { std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())? } catch { e => fail e }
+    let opts = std.sys.SpawnOptions {
+        stdin: std.sys.StdinMode.Inherit,
+        stdout: std.sys.Stream.Inherit,
+        stderr: std.sys.Stream.Inherit,
+        own_group: false,
+        reset_sigpipe: false,
+        detached: true,
+    }
+    try { std.sys.spawn_io(cmd, opts)? } catch { e => fail e }
 }
 
 /// Wait until `127.0.0.1:port` accepts a TCP connection, polling every 250 ms.

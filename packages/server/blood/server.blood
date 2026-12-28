@@ -1,4 +1,4 @@
-﻿namespace photo_quest_server
+namespace photo_quest_server
 
 priv const R_MEDIA: u32 = 1
 priv const R_MEDIA_ID: u32 = 2
@@ -69,8 +69,17 @@ priv fn json_outcome(move res: ApiResult) -> http.Outcome {
     http.Outcome.Reply(move r)
 }
 
-priv fn web_dir() -> str needs { std.sys.Env } {
-    std.sys.Env.var("PHOTO_QUEST_WEB_DIR") ?? "../web/dist"
+/// Static web root: `PHOTO_QUEST_WEB_DIR`, else the first existing of
+/// `../web/dist` (repo layout), `web/dist` and `dist` (bundled desktop layout).
+priv fn web_dir() -> str needs { std.sys.Env, std.sys.Fs } {
+    match std.sys.Env.var("PHOTO_QUEST_WEB_DIR") {
+        .Some(d) => if d.len() > 0 { return d },
+        .None => (),
+    }
+    for candidate in ["../web/dist", "web/dist", "dist"] {
+        if is_file(path_join(candidate, "index.html")) { return candidate.clone() }
+    }
+    "../web/dist"
 }
 
 priv fn mime_for(ext: str) -> str {
@@ -346,38 +355,7 @@ layer Server(state: std.sync.Shared<std.sync.Mutex<ServerState>>, port: u16): ht
         let raw_body = req.body_bytes()
         let parsed_body = parse_json_body(raw_body)
         if req.route_id == R_LIBRARY_CONNECT {
-            let path = match body_str(parsed_body.clone(), "path") {
-                .Some(p) => p,
-                .None => return json_outcome(api_err(400u16, "path is required")),
-            }
-            let target = normalize_dir(path)
-            if !is_file(target) { return json_outcome(api_err(400u16, "File not found")) }
-            let new_db = init_db(target.clone()) catch { DbError { msg } => return json_outcome(api_err(400u16, "Could not open database: ${msg}")) }
-            let switched = std.sync.Shared.with_mutex(state, |mut inner: ServerState| -> bool {
-                if inner.db_path == target {
-                    close_db(new_db)
-                    false
-                } else {
-                    let old_db = inner.db
-                    inner.db = new_db
-                    inner.db_path = target.clone()
-                    close_db(old_db)
-                    reset_running_jobs(new_db)
-                    true
-                }
-            })
-            let _ = switched
-            match std.sys.Env.var("SETTINGS_PATH") {
-                .Some(settings_path) => {
-                    let out = std.bytes.Bytes.new()
-                    out.push_str("{\"libraryPath\":")
-                    jq_str(mut out, target.clone())
-                    out.push_byte('}')
-                    std.sys.Fs.write(settings_path, std.bytes.of_str(out.to_str() ?? "{}")) catch { std.sys.IoError { .. } => return json_outcome(api_err(500u16, "Could not save settings")) }
-                },
-                .None => (),
-            }
-            return json_outcome(api_ok("{\"ok\":true}"))
+            return library_connect(state, parsed_body)
         }
         let db = std.sync.Shared.with_mutex(state, |mut inner: ServerState| -> u64 { inner.db })
         let db_path = std.sync.Shared.with_mutex(state, |mut inner: ServerState| -> str { inner.db_path.clone() })
@@ -752,6 +730,46 @@ struct ServerState {
     db_path: str,
 }
 
+/// POST /library/connect: open the chosen `.db`, persist the choice (when a
+/// settings file is configured), and swap the live handle only after both
+/// succeed so a failed save never leaves the server on a different library.
+fn library_connect(state: std.sync.Shared<std.sync.Mutex<ServerState>>, parsed_body: Option<std.json.Value>) -> http.Outcome needs { Sqlite, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let path = match body_str(parsed_body, "path") {
+        .Some(p) => p,
+        .None => return json_outcome(api_err(400u16, "path is required")),
+    }
+    let target = normalize_dir(path)
+    if !is_file(target) { return json_outcome(api_err(400u16, "File not found")) }
+    let new_db = init_db(target.clone()) catch { DbError { msg } => return json_outcome(api_err(400u16, "Could not open database: ${msg}")) }
+    match std.sys.Env.var("SETTINGS_PATH") {
+        .Some(settings_path) => {
+            let out = std.bytes.Bytes.new()
+            out.push_str("{\"libraryPath\":")
+            jq_str(mut out, target.clone())
+            out.push_byte('}')
+            std.sys.Fs.write(settings_path, std.bytes.of_str(out.to_str() ?? "{}")) catch {
+                std.sys.IoError { .. } => {
+                    close_db(new_db)
+                    return json_outcome(api_err(500u16, "Could not save settings"))
+                },
+            }
+        },
+        .None => (),
+    }
+    std.sync.Shared.with_mutex(state, |mut inner: ServerState| {
+        if inner.db_path != target {
+            let old_db = inner.db
+            inner.db = new_db
+            inner.db_path = target
+            close_db(old_db)
+            reset_running_jobs(new_db)
+        } else {
+            close_db(new_db)
+        }
+    })
+    json_outcome(api_ok("{\"ok\":true}"))
+}
+
 /// Path of the library database chosen with POST /library/connect, when saved.
 pub fn saved_library_path() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
     let settings_path = std.sys.Env.var("SETTINGS_PATH") ?? return .None
@@ -770,12 +788,24 @@ pub fn saved_library_path() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
     }
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } fails { std.sys.IoError, http.RouteConflict } {
+/// Resolve the database path for a server start. `DB_PATH` wins; otherwise the
+/// path saved by the desktop shell (`SETTINGS_PATH`'s `libraryPath`) is used
+/// only when it points at an existing file, falling back to `photo-quest.db`.
+pub fn resolve_db_path() -> str needs { std.sys.Env, std.sys.Fs } {
+    match std.sys.Env.var("DB_PATH") {
+        .Some(p) => return p,
+        .None => (),
+    }
+    match saved_library_path() {
+        .Some(saved) => if is_file(saved) { return saved },
+        .None => (),
+    }
+    "photo-quest.db"
+}
 
-    let db_path = std.sys.Env.var("DB_PATH") ?? (match saved_library_path() {
-        .Some(saved) => if is_file(saved) { saved } else { "photo-quest.db" },
-        .None => "photo-quest.db",
-    })
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } fails { std.sys.IoError, http.RouteConflict } {
+    let db_path = resolve_db_path()
+    let _ = std.sys.Stdio.eprintln("[server] library database: ${db_path}")
     let port = load_port()
     provide { Sqlite } {
         let db = init_db(db_path) catch {
@@ -787,7 +817,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Cloc
         reset_running_jobs(db)
         let shared: std.sync.Shared<std.sync.Mutex<ServerState>> = std.sync.Shared.new_mutex(ServerState { db, db_path: db_path.clone() })
         defer std.sync.Shared.release_mutex(move shared)
-        provide {
+        let serve_code: u8 = provide {
             std.sys.Host,
             Server(shared, port),
             http.SseHub.Memory(http.SseHubConfig {}),
@@ -798,16 +828,32 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Cloc
             let options = http.ServeOptions { addr: http.ANY_ADDR, tick_ms: Option.Some(100u64) }
             let ok: Option<()> = try http.serve_exchange(port, options)
             match ok {
-                .Some(_) => (),
-                .None => (),
+                .Some(_) => 0,
+                .None => 1,
             }
         }
+        if serve_code != 0 { return serve_code }
     }
     0
 }
 
+/// Config file lookup: `PHOTO_QUEST_CONFIG`, else `config.json` beside the
+/// server (bundled desktop layout), else `../../config.json` (repo layout).
+fn config_path() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    match std.sys.Env.var("PHOTO_QUEST_CONFIG") {
+        .Some(p) => if p.len() > 0 { return .Some(p) },
+        .None => (),
+    }
+    if is_file("config.json") { return .Some("config.json") }
+    if is_file("../../config.json") { return .Some("../../config.json") }
+    .None
+}
+
 pub fn load_port() -> u16 needs { std.sys.Env, std.sys.Fs } {
-    let config_path = std.sys.Env.var("PHOTO_QUEST_CONFIG") ?? "../../config.json"
+    let config_path = match config_path() {
+        .Some(p) => p,
+        .None => return 7837u16,
+    }
     if is_file(config_path) {
         let text = std.sys.Fs.read_text(config_path) catch {
             std.sys.IoError { .. } => return 7837u16,

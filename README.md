@@ -32,7 +32,8 @@ A self-hosted media library PWA for browsing, organizing, and enjoying your phot
 git clone https://github.com/yentsun/photo-quest.git
 cd photo-quest
 (cd packages/shared && blood pkg fetch)
-(cd packages/web/blood && blood run photo_quest_web.main)
+pnpm install
+pnpm --filter @photo-quest/web build
 ```
 
 ## Running
@@ -128,8 +129,10 @@ The protocol runs in the Blood server compiled from `packages/mcp/blood/`.
 ## Desktop app (Windows)
 
 The desktop app is a native Blood shell (`packages/desktop/blood`, `./photo-quest-cli desktop:build`)
-with a tray menu, server supervisor, and native window. It launches the bundled
-`photo-quest-server` and stores settings/logs in `%APPDATA%\Photo Quest`.
+that bundles `photo-quest-server`, the built web client (`web/dist`), `config.json` and the tray
+icon beside `photo-quest.exe`. On start it launches the bundled `photo-quest-server` (if no server
+is already answering) and opens the app in the default browser; `--minimized` skips opening the
+browser (used for autostart). Settings/logs live in `%APPDATA%\Photo Quest`.
 
 ## Updating
 

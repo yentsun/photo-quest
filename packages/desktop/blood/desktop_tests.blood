@@ -69,6 +69,22 @@ test "tray menu labels and autostart command" {
     assert about_text().contains("Photo Quest v1.0.0")
     assert next_autostart(false)
     assert !next_autostart(true)
+    assert tray_icon_path("C:/app").ends_with(tray_icon_filename())
+    assert tray_icon_filename() == "tray-icon.ico" || tray_icon_filename() == "tray-icon.png"
+}
+
+test "bundled tray icon path is resolved beside the desktop exe" {
+    let v = Paths {
+        root_dir: "C:/app",
+        resource_dir: "C:/app",
+        app_data: "/data",
+        settings: "/data/settings.json",
+        log: "/data/logs/photo-quest.log",
+    }
+    let plan = launch_plan(v, Settings { launch_at_login: false, library_path: Option.None })
+    let icon = tray_icon_path(plan.server_dir)
+    assert icon.starts_with("C:/app")
+    assert icon.ends_with(tray_icon_filename())
 }
 
 test "server command uses the launch plan binary and directory" {

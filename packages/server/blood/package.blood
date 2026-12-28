@@ -13,6 +13,12 @@ Package {
         linux: Link { libs: ["sqlite3"] }
         macos: Link { libs: ["sqlite3"] }
     }
+    windows: Windows {
+        icon: "tray-icon.ico"
+        product: "Photo Quest Server"
+        description: "Photo Quest server"
+        company: "Photo Quest"
+    }
 }
 
 

@@ -52,7 +52,12 @@ export default function ConnectionsModal({ open, onClose }) {
     setLibraryPath('');
     setLibraryStatus(null);
     fetchLibraryStatus()
-      .then((info) => { if (!cancelled) setLibrary(info); })
+      .then((info) => {
+        if (cancelled) return;
+        setLibrary(info);
+        /* Prefill the path so a typo can be edited instead of retyped. */
+        if (info?.path) setLibraryPath(info.path);
+      })
       .catch(() => { if (!cancelled) setLibrary(null); });
     return () => { cancelled = true; };
   }, [open]);

@@ -28,6 +28,16 @@ pub fn close_hides_to_tray(quitting: bool) -> bool {
     !quitting
 }
 
+/// Bundled tray icon file name for the current platform (`.ico` on Windows).
+pub fn tray_icon_filename() -> str {
+    if std.os.target() is .Windows { "tray-icon.ico" } else { "tray-icon.png" }
+}
+
+/// Path of the tray icon bundled beside the desktop executable.
+pub fn tray_icon_path(resource_dir: str) -> str {
+    photo_quest_shared.path_join(resource_dir, tray_icon_filename())
+}
+
 /// Autostart registry value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
 pub const AUTOSTART_KEY: str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run"
 pub const AUTOSTART_NAME: str = "Photo Quest"

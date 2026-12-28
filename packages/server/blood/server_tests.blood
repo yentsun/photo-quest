@@ -89,3 +89,26 @@ test "library json reports the open database path and item count" {
         assert res.body.contains("\"items\":1")
     }
 }
+
+test "saved library path is read from settings and ignored when missing or malformed" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Fs.create_dir("/data") catch { _ => () }
+        std.sys.Env.TestControl.set("SETTINGS_PATH", "/data/settings.json")
+        assert resolve_db_path() == "photo-quest.db"
+        std.sys.write_text("/data/settings.json", "{\"libraryPath\": \"/libs/mine.db\"}")?
+        assert saved_library_path() == .Some("/libs/mine.db")
+        assert resolve_db_path() == "photo-quest.db"
+        std.sys.Fs.create_dir("/libs") catch { _ => () }
+        std.sys.write_text("/libs/mine.db", "")?
+        assert resolve_db_path() == "/libs/mine.db"
+        std.sys.write_text("/data/settings.json", "not json")?
+        assert saved_library_path() is .None
+        std.sys.write_text("/data/settings.json", "{\"libraryPath\": \"\"}")?
+        assert saved_library_path() is .None
+        let _ = remove_file("/data/settings.json")
+        assert saved_library_path() is .None
+        assert resolve_db_path() == "photo-quest.db"
+        std.sys.Env.TestControl.set("DB_PATH", "/explicit/other.db")
+        assert resolve_db_path() == "/explicit/other.db"
+    }
+}
