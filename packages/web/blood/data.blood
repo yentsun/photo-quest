@@ -1,0 +1,172 @@
+namespace photo_quest_web
+
+/// One folder row from `GET /folders` (the server's `write_folder_json` shape).
+pub struct FolderItem {
+    pub id: i64
+    pub path: str
+    pub name: str
+    pub media_count: i64
+    pub image_count: i64
+    pub video_count: i64
+    pub subtree_media: i64
+    pub preview_media_id: Option<i64>
+    pub thumbnail_media_id: Option<i64>
+}
+
+pub fn folder_from_json(v: std.json.Value) -> Option<FolderItem> {
+    let id = match val_i64(val_field(v.clone(), "id") ?? .Null) { .Some(n) => n, .None => return .None }
+    Option.Some(FolderItem {
+        id,
+        path: val_str(val_field(v.clone(), "path") ?? .Null) ?? "",
+        name: val_str(val_field(v.clone(), "name") ?? .Null) ?? "",
+        media_count: val_i64(val_field(v.clone(), "mediaCount") ?? .Null) ?? 0,
+        image_count: val_i64(val_field(v.clone(), "imageCount") ?? .Null) ?? 0,
+        video_count: val_i64(val_field(v.clone(), "videoCount") ?? .Null) ?? 0,
+        subtree_media: val_i64(val_field(v.clone(), "subtreeMediaCount") ?? .Null) ?? 0,
+        preview_media_id: val_opt_i64(val_field(v.clone(), "previewMediaId") ?? .Null),
+        thumbnail_media_id: val_opt_i64(val_field(v, "thumbnailMediaId") ?? .Null),
+    })
+}
+
+/// A JSON number field as `Option<i64>`, ignoring `null` or non-number values.
+pub fn val_opt_i64(v: std.json.Value) -> Option<i64> {
+    match v.clone() {
+        .Number { value } => val_i64(.Number { value: value.clone() }),
+        _ => Option.None,
+    }
+}
+
+pub fn parse_folders(body: str) -> Vec<FolderItem> {
+    let out = Vec.new<FolderItem>()
+    let v = std.json.decode_value_bytes(body, 64) catch { _ => return out }
+    match v {
+        .List { items: rows } => {
+            for i in 0..rows.len() {
+                match folder_from_json(rows[i].clone()) {
+                    .Some(f) => out.push(f),
+                    .None => (),
+                }
+            }
+        },
+        _ => (),
+    }
+    out
+}
+
+/// Folder display name: explicit `name` or the last path segment.
+pub fn folder_display_name(f: FolderItem) -> str {
+    if f.name.len() > 0 { return f.name.clone() }
+    let p = f.path.clone()
+    if p.len() == 0 { return "Folder" }
+    let end = p.len()
+    let start = end
+    while start > 0 {
+        let c = p.byte(start - 1)
+        if c == '/' || c == '\\' { break }
+        start -= 1
+    }
+    p[start..end].clone()
+}
+
+/// A media item with the fields the web UI needs.
+pub struct MediaRow {
+    pub id: i64
+    pub title: str
+    pub path: str
+    pub media_type: str
+    pub status: str
+    pub health: str
+    pub date_taken: str
+    pub created_at: str
+    pub likes: i64,
+}
+
+pub fn media_row_from_json(v: std.json.Value) -> Option<MediaRow> {
+    let id = match val_i64(val_field(v.clone(), "id") ?? .Null) { .Some(n) => n, .None => return .None }
+    Option.Some(MediaRow {
+        id,
+        title: val_str(val_field(v.clone(), "title") ?? .Null) ?? "",
+        path: val_str(val_field(v.clone(), "path") ?? .Null) ?? "",
+        media_type: val_str(val_field(v.clone(), "type") ?? .Null) ?? "",
+        status: val_str(val_field(v.clone(), "status") ?? .Null) ?? "",
+        health: val_str(val_field(v.clone(), "health") ?? .Null) ?? "",
+        date_taken: val_str(val_field(v.clone(), "date_taken") ?? .Null) ?? "",
+        created_at: val_str(val_field(v.clone(), "created_at") ?? .Null) ?? "",
+        likes: val_i64(val_field(v, "likes") ?? .Null) ?? 0,
+    })
+}
+
+pub fn parse_media_rows(body: str) -> (Vec<MediaRow>, i64) {
+    let out = Vec.new<MediaRow>()
+    let v = std.json.decode_value_bytes(body, 64) catch { _ => return (out, 0) }
+    let total = val_i64(val_field(v.clone(), "total") ?? .Null) ?? 0
+    match val_field(v, "items") ?? .Null {
+        .List { items: rows } => {
+            for i in 0..rows.len() {
+                match media_row_from_json(rows[i].clone()) {
+                    .Some(m) => out.push(m),
+                    .None => (),
+                }
+            }
+        },
+        _ => (),
+    }
+    (out, total)
+}
+
+/// `/tags` answer: `[{"name": "...", "count": N}]`.
+pub struct TagRow {
+    pub name: str
+    pub count: i64,
+}
+
+pub fn parse_tags(body: str) -> Vec<TagRow> {
+    let out = Vec.new<TagRow>()
+    let v = std.json.decode_value_bytes(body, 64) catch { _ => return out }
+    match v {
+        .List { items: rows } => {
+            for i in 0..rows.len() {
+                let r = rows[i].clone()
+                out.push(TagRow {
+                    name: val_str(val_field(r.clone(), "name") ?? .Null) ?? "",
+                    count: val_i64(val_field(r, "count") ?? .Null) ?? 0,
+                })
+            }
+        },
+        _ => (),
+    }
+    out
+}
+
+/// `/network` answer fields the UI shows.
+pub struct NetworkInfo {
+    pub name: str = ""
+    pub local: str = ""
+    pub network: str = ""
+    pub port: i64 = 0,
+}
+
+pub fn parse_network(body: str) -> NetworkInfo {
+    let v = std.json.decode_value_bytes(body, 32) catch { _ => return NetworkInfo {} }
+    NetworkInfo {
+        name: val_str(val_field(v.clone(), "name") ?? .Null) ?? "",
+        local: val_str(val_field(v.clone(), "local") ?? .Null) ?? "",
+        network: val_str(val_field(v.clone(), "network") ?? .Null) ?? "",
+        port: val_i64(val_field(v, "port") ?? .Null) ?? 0,
+    }
+}
+
+/// Counts shown as badges in the sidebar.
+pub struct Counts {
+    pub library: i64 = 0,
+    pub folders: i64 = 0,
+    pub liked: i64 = 0,
+    pub tags: i64 = 0,
+    pub duplicates: i64 = 0,
+    pub failed: i64 = 0,
+}
+
+/// Number of items in a folder, preferring the subtree total when present.
+pub fn folder_total(f: FolderItem) -> i64 {
+    if f.subtree_media > 0 { f.subtree_media } else { f.media_count }
+}

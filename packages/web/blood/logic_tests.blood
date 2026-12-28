@@ -129,20 +129,37 @@ test "connect candidates hide unreachable loopback entries in native" {
 }
 
 test "state reducer helpers" {
-    let s = initial_state()
-    apply_settings_loaded(mut s, 7, "{\"theme\":\"dark\"}")
-    assert s.settings_loaded
-    assert s.self_id == 7
-    apply_error(mut s, Option.Some("boom"), 500)
-    assert s.error_status == 500
-    apply_error(mut s, Option.None, 0)
+    let s = State.open("")
+    assert s.route == Route.Dashboard
+    assert s.loading
+    let id = start_load(mut s, .Network)
+    assert id == 1u32
+    assert s.pending.len() == 1u64
+    let taken = take_load(mut s, id)
+    assert taken is .Some(_)
+    assert s.pending.len() == 0u64
+    s.error_message = Option.Some("boom")
+    s.error_message = Option.None
     assert s.error_message is .None
-    apply_toast(mut s, Option.Some("saved"), "info")
+    s.toast_message = Option.Some("saved")
     assert s.toast_message is .Some("saved")
-    bump_refresh(mut s)
-    assert s.refresh_signal == 1
 }
 
+test "routes parse and format" {
+    assert route_of("/") == Route.Dashboard
+    assert route_of("/timeline") == Route.Timeline
+    assert route_of("/liked") == Route.Liked
+    assert route_of("/folder/12") == Route.Folder(12)
+    assert route_of("/media/7") == Route.Media(7)
+    assert route_of("/tags") == Route.Tags
+    assert route_of("/duplicates") == Route.Duplicates
+    assert route_of("/failed") == Route.Failed
+    assert route_of("/connections") == Route.Connections
+    assert route_of("/nonsense") == Route.Dashboard
+    assert path_of(Route.Folder(12)) == "/folder/12"
+    assert path_of(Route.Timeline) == "/timeline"
+    assert route_title(Route.Liked) == "Liked"
+}
 test "media cache keeps optimistic edits" {
     let cache = MediaCache { items: Vec.new<MediaItem>() }
     let item = MediaItem { id: 9, title: "a", path: "/a", media_type: "image", date_taken: "", created_at: "", likes: 3 }
@@ -165,7 +182,7 @@ test "magnifier clamps translated media inside the viewport" {
 }
 
 test "api helpers substitute ids and encode queries" {
-    assert substitute_id(route_path("mediaById"), 5) == "/media/5"
+    assert substitute_id(api_route("mediaById"), 5) == "/media/5"
     assert encode_query([("search", "sun set"), ("empty", ""), ("limit", "10")]) == "?search=sun+set&limit=10"
     let list = parse_media_list("{\"total\":2,\"items\":[{\"id\":1,\"title\":\"a\"},{\"id\":2,\"title\":\"b\"}]}")
     assert list.total == 2

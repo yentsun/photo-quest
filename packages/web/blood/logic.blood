@@ -347,42 +347,6 @@ priv fn compare_reachable(a: ConnectCandidate, b: ConnectCandidate) -> std.Order
     if ra > rb { .Less } else if ra < rb { .Greater } else { .Equal }
 }
 
-/// Global UI state.
-pub struct AppState {
-    pub server_url: str = ""
-    pub connected: bool = false
-    pub self_id: i64 = 0
-    pub settings: str = "{}",
-    pub settings_loaded: bool = false,
-    pub error_message: Option<str> = .None,
-    pub error_status: i64 = 0,
-    pub toast_message: Option<str> = .None,
-    pub toast_type: str = "info",
-    pub liked_ids: Vec<i64> = [],
-    pub refresh_signal: i64 = 0,
-    pub active_route: u8 = 0,
-}
-
-pub fn apply_settings_loaded(mut s: AppState, self_id: i64, settings_json: str) {
-    s.settings_loaded = true
-    s.self_id = self_id
-    s.settings = settings_json.clone()
-}
-
-pub fn apply_error(mut s: AppState, message: Option<str>, status: i64) {
-    s.error_message = message.clone()
-    s.error_status = status
-}
-
-pub fn apply_toast(mut s: AppState, message: Option<str>, toast_type: str) {
-    s.toast_message = message.clone()
-    s.toast_type = if message is .None { "" } else { toast_type.clone() }
-}
-
-pub fn bump_refresh(mut s: AppState) {
-    s.refresh_signal += 1
-}
-
 /// Session media cache used to reconcile navigation snapshots with optimistic edits.
 pub struct MediaCache {
     pub items: Vec<MediaItem>

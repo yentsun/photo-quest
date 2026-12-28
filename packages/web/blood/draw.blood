@@ -1,0 +1,287 @@
+namespace photo_quest_web
+
+fn count_text(n: i64) -> str {
+    if n <= 0 { return "" }
+    "${n}"
+}
+
+/// The app shell: left sidebar navigation plus the active page.
+pub fn draw(s: State, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("app")
+        v.aside { v =>
+            v.class("sidebar")
+            v.div { v =>
+                v.class("sidebar-logo")
+                v.a("/", { v =>
+                    v.on_click(.Go(.Dashboard))
+                    v.img("/favicon.png", "", { v => () })
+                    v.span { v =>
+                        v.class("sidebar-title-group")
+                        v.span { v => v.class("nav-label"); v.text("Photo Quest") }
+                        v.span { v => v.class("nav-label version-label"); v.text("v1.0.0") }
+                    }
+                })
+            }
+            v.nav { v =>
+                v.class("sidebar-nav")
+                nav_link(s, .Timeline, "Timeline", s.counts.library, mut v)
+                nav_link(s, .Dashboard, "Folders", s.counts.folders, mut v)
+                nav_link(s, .Liked, "Liked", s.counts.liked, mut v)
+                nav_link(s, .Tags, "Tags", s.counts.tags, mut v)
+                nav_link(s, .Duplicates, "Duplicates", s.counts.duplicates, mut v)
+                nav_link(s, .Failed, "Failed", s.counts.failed, mut v)
+                nav_link(s, .Connections, "Connections", 0, mut v)
+                nav_link(s, .Transcodes, "Transcodes", 0, mut v)
+            }
+            v.div { v =>
+                v.class("sidebar-footer")
+                v.p { v =>
+                    v.class("text-mut")
+                    v.text(if s.network.name.len() > 0 { s.network.name } else if s.connected { "Connected" } else { "Not connected" })
+                }
+                if s.network.network.len() > 0 {
+                    v.p { v => v.class("text-mut"); v.text(s.network.network) }
+                }
+            }
+        }
+        v.div { v =>
+            v.class("app-body")
+            v.main_el { v =>
+                v.class("page")
+                if s.error_message is .Some(message) {
+                    v.div { v =>
+                        v.class("page-error")
+                        v.text(message)
+                        v.button { v => v.type_attr("button"); v.on_click(.DismissError); v.text("Dismiss") }
+                    }
+                }
+                if s.toast_message is .Some(message) {
+                    v.p { v => v.class("toast"); v.role("status"); v.text(message) }
+                }
+                page_body(s, mut v)
+            }
+        }
+    }
+}
+
+fn nav_link(s: State, to: Route, label: str, count: i64, mut v: web.View<Msg>) {
+    let active = s.route == to
+    v.a(path_of(to), { v =>
+        v.class(if active { "nav-item active" } else { "nav-item" })
+        v.on_click(.Go(to))
+        v.span { v => v.class("nav-label"); v.text(label) }
+        if count > 0 {
+            v.span { v => v.class("nav-count"); v.text(count_text(count)) }
+        }
+    })
+}
+
+fn page_header(title: str, subtitle: str, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("page-header")
+        v.div { v =>
+            v.h1 { v => v.class("page-title"); v.text(title) }
+            v.p { v => v.class("page-subtitle"); v.text(subtitle) }
+        }
+    }
+}
+
+fn page_body(s: State, mut v: web.View<Msg>) {
+    match s.route {
+        .Dashboard => dashboard_page(s, mut v),
+        .Timeline => timeline_page(s, mut v),
+        .Liked => liked_page(s, mut v),
+        .Folder(id) => folder_page(s, id, mut v),
+        .Tags => tags_page(s, mut v),
+        .Connections => connections_page(s, mut v),
+        .Duplicates => placeholder_page("Duplicates", mut v),
+        .Failed => placeholder_page("Failed", mut v),
+        .Transcodes => placeholder_page("Transcodes", mut v),
+        .Media(id) => media_page(s, id, mut v),
+    }
+}
+
+fn dashboard_page(s: State, mut v: web.View<Msg>) {
+    let subtitle = if s.loading { "Loading…" } else { "${s.folders.len()} folders" }
+    v.div { v =>
+        v.class("page-header")
+        v.div { v =>
+            v.h1 { v => v.class("page-title"); v.text("Folders") }
+            v.p { v => v.class("page-subtitle"); v.text(subtitle) }
+        }
+        v.div { v =>
+            v.class("page-actions")
+            v.button { v =>
+                v.class("btn")
+                v.type_attr("button")
+                v.on_click(.Refresh)
+                v.text("↻ Refresh")
+            }
+            v.button { v =>
+                v.class("btn")
+                v.type_attr("button")
+                v.on_click(.AddFolder)
+                v.text("+ Add Folder")
+            }
+        }
+    }
+    if s.folders.len() > 0 {
+        v.div { v =>
+            v.class("item-grid")
+            for i in 0..s.folders.len() { folder_card(s.folders[i], mut v) }
+        }
+    }
+    media_grid(s, mut v)
+}
+
+fn folder_card(f: FolderItem, mut v: web.View<Msg>) {
+    let name = folder_display_name(f)
+    let total = folder_total(f)
+    v.div { v =>
+        v.class("folder-card")
+        v.on_click(.Go(.Folder(f.id)))
+        v.div { v =>
+            v.class("folder-card-frame")
+            if f.preview_media_id is .Some(pid) {
+                v.img("/image/${pid}", name, { v => () })
+            } else {
+                v.div { v => v.class("folder-card-empty"); v.text("📁") }
+            }
+            v.div { v =>
+                v.class("folder-card-meta")
+                v.p { v => v.class("folder-card-name"); v.text(name) }
+                v.p { v => v.class("folder-card-counts"); v.text("${total} items") }
+            }
+        }
+    }
+}
+
+fn media_grid(s: State, mut v: web.View<Msg>) {
+    if s.loading && s.media.len() == 0 {
+        v.div { v => v.class("loading-row"); v.text("Loading…") }
+        return
+    }
+    if s.media.len() == 0 {
+        v.div { v => v.class("empty-state"); v.text("No media yet.") }
+        return
+    }
+    v.div { v =>
+        v.class("item-grid")
+        for i in 0..s.media.len() { media_card(s.media[i], mut v) }
+    }
+}
+
+fn media_card(m: MediaRow, mut v: web.View<Msg>) {
+    let is_image = m.media_type == "image"
+    v.div { v =>
+        v.class("media-card")
+        v.on_click(.Go(.Media(m.id)))
+        v.div { v =>
+            v.class("media-card-frame")
+            if is_image {
+                v.img("/image/${m.id}", m.title, { v => () })
+            } else {
+                v.div { v => v.class("media-card-placeholder"); v.text("▶") }
+            }
+            v.span { v => v.class("media-card-corner"); v.text(if is_image { "IMG" } else { "VID" }) }
+        }
+        v.div { v =>
+            v.class("media-card-meta")
+            v.span { v => v.class("media-card-name"); v.text(if m.title.len() > 0 { m.title } else { m.path }) }
+            if m.likes > 0 {
+                v.span { v => v.class("media-card-likes"); v.text("♥ ${m.likes}") }
+            }
+        }
+    }
+}
+
+fn timeline_page(s: State, mut v: web.View<Msg>) {
+    let subtitle = if s.loading { "Loading…" } else { "${s.media_total} items" }
+    page_header("Timeline", subtitle, mut v)
+    media_grid(s, mut v)
+}
+
+fn liked_page(s: State, mut v: web.View<Msg>) {
+    let subtitle = if s.loading { "Loading…" } else { "${s.media_total} liked" }
+    page_header("Liked", subtitle, mut v)
+    media_grid(s, mut v)
+}
+
+fn folder_page(s: State, id: i64, mut v: web.View<Msg>) {
+    let name = match find_folder(s, id) {
+        .Some(f) => folder_display_name(f),
+        .None => "Folder",
+    }
+    let subtitle = if s.loading { "Loading…" } else { "${s.media_total} items" }
+    page_header(name, subtitle, mut v)
+    media_grid(s, mut v)
+}
+
+fn tags_page(s: State, mut v: web.View<Msg>) {
+    let subtitle = if s.loading { "Loading…" } else { "${s.tags.len()} tags" }
+    page_header("Tags", subtitle, mut v)
+    if s.tags.len() == 0 {
+        v.p { v => v.class("text-mut"); v.text("No tags yet.") }
+        return
+    }
+    v.div { v =>
+        v.class("tag-list")
+        for i in 0..s.tags.len() {
+            v.span { v =>
+                v.class("badge")
+                v.text("${s.tags[i].name} (${s.tags[i].count})")
+            }
+        }
+    }
+}
+
+fn connections_page(s: State, mut v: web.View<Msg>) {
+    page_header("Connections", if s.connected { "Connected" } else { "Not connected" }, mut v)
+    v.p { v => v.text("Server: ${if s.network.name.len() > 0 { s.network.name } else { "—" }}") }
+    if s.network.local.len() > 0 { v.p { v => v.class("text-mut"); v.text("Local: ${s.network.local}") } }
+    if s.network.network.len() > 0 { v.p { v => v.class("text-mut"); v.text("Network: ${s.network.network}") } }
+    v.button { v => v.type_attr("button"); v.class("btn"); v.on_click(.Refresh); v.text("↻ Refresh") }
+}
+
+fn media_page(s: State, id: i64, mut v: web.View<Msg>) {
+    match find_media(s, id) {
+        .Some(m) => {
+            page_header(m.title.clone(), m.path.clone(), mut v)
+            if m.media_type == "video" {
+                v.video { v =>
+                    v.class("media-viewer")
+                    v.attr("src", "/stream/${m.id}")
+                    v.attr("controls", "controls")
+                }
+            } else {
+                v.img("/image/${m.id}", m.title.clone(), { v => v.class("media-viewer") })
+            }
+            v.div { v =>
+                v.class("page-actions")
+                v.button { v =>
+                    v.class("btn")
+                    v.type_attr("button")
+                    v.on_click(.Like(m.id))
+                    v.text("♥ Like (${m.likes})")
+                }
+                v.button { v =>
+                    v.class("btn")
+                    v.type_attr("button")
+                    v.on_click(.Go(if s.route is .Liked { .Timeline } else { .Liked }))
+                    v.text("Back")
+                }
+            }
+        },
+        .None => {
+            page_header("Media", "", mut v)
+            v.p { v => v.text("Media ${id} is not loaded. ") }
+            v.button { v => v.type_attr("button"); v.class("btn"); v.on_click(.Refresh); v.text("Refresh") }
+        },
+    }
+}
+
+fn placeholder_page(title: str, mut v: web.View<Msg>) {
+    page_header(title, "", mut v)
+    v.p { v => v.class("text-mut"); v.text("${title} — coming soon.") }
+}
