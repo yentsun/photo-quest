@@ -14,7 +14,7 @@ test "manifest and service worker describe the offline shell" {
     assert manifest.contains("\"display\": \"standalone\"")
     assert manifest.contains("logo512.png")
     let sw = service_worker()
-    assert sw.contains("photo-quest-v2")
+    assert sw.contains("photo-quest-v3")
     assert sw.contains("/app.wasm")
     assert sw.contains("/blood-dom.js")
 }
