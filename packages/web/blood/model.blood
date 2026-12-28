@@ -1,0 +1,202 @@
+namespace photo_quest_web
+
+/// Client-side routes (matching master's React Router paths).
+@derive(Copy, Eq)
+pub enum Route {
+    Dashboard
+    Timeline
+    Liked
+    Folder(i64)
+    Tags
+    Transcodes
+    Duplicates
+    Failed
+    Connections
+    Media(i64)
+}
+
+pub const ROUTE_DASHBOARD: u8 = 0
+pub const ROUTE_TIMELINE: u8 = 1
+pub const ROUTE_LIKED: u8 = 2
+pub const ROUTE_FOLDER: u8 = 3
+pub const ROUTE_TAGS: u8 = 5
+pub const ROUTE_TRANSCODES: u8 = 6
+pub const ROUTE_DUPLICATES: u8 = 7
+pub const ROUTE_FAILED: u8 = 8
+pub const ROUTE_CONNECTIONS: u8 = 9
+
+pub fn route_title(route: Route) -> str {
+    match route {
+        .Dashboard => "Folders"
+        .Timeline => "Timeline"
+        .Liked => "Liked"
+        .Folder(_) => "Folder"
+        .Tags => "Tags"
+        .Transcodes => "Transcodes"
+        .Duplicates => "Duplicates"
+        .Failed => "Failed"
+        .Connections => "Connections"
+        .Media(_) => "Media",
+    }
+}
+
+pub fn path_of(r: Route) -> str {
+    match r {
+        .Dashboard => "/dashboard"
+        .Timeline => "/timeline"
+        .Liked => "/liked"
+        .Folder(id) => "/folder/${id}"
+        .Tags => "/tags"
+        .Transcodes => "/transcodes"
+        .Duplicates => "/duplicates"
+        .Failed => "/failed"
+        .Connections => "/connections"
+        .Media(id) => "/media/${id}",
+    }
+}
+
+/// Parse a pathname into a Route (unknown paths go to the Dashboard).
+pub fn route_of(path: str) -> Route {
+    let p = path.clone()
+    if p.len() > 1 && p.byte(p.len() - 1) == '/' { p = p[0..p.len() - 1].clone() }
+    if p == "/" || p == "/dashboard" { return .Dashboard }
+    if p == "/timeline" { return .Timeline }
+    if p == "/liked" { return .Liked }
+    if p == "/tags" { return .Tags }
+    if p == "/transcodes" { return .Transcodes }
+    if p == "/duplicates" { return .Duplicates }
+    if p == "/failed" { return .Failed }
+    if p == "/connections" { return .Connections }
+    if p.starts_with("/folder/") {
+        let rest = p["/folder/".len()..p.len()]
+        let id = std.num.parse_i64(rest) ?? 0
+        if id > 0 { return .Folder(id) }
+    }
+    if p.starts_with("/media/") {
+        let rest = p["/media/".len()..p.len()]
+        let id = std.num.parse_i64(rest) ?? 0
+        if id > 0 { return .Media(id) }
+    }
+    .Dashboard
+}
+
+/// Messages the UI dispatches.
+@derive(Copy, Eq, Show)
+pub enum Msg {
+    Go(Route)
+    Refresh
+    SearchInput
+    DismissError
+    DismissToast
+    AddFolder
+    Like(i64)
+    Unlike(i64)
+    ToggleSlideshow
+    Retry
+}
+
+/// What a pending fetch is for, so replies land in the right state.
+@derive(Copy, Eq)
+pub enum LoadKind {
+    Folders
+    MediaList
+    Tags
+    Network
+}
+
+pub struct PendingLoad {
+    pub req_id: u32
+    pub kind: LoadKind,
+}
+
+pub struct State {
+    pub route: Route
+    pub connected: bool
+    pub loading: bool
+    pub folders: Vec<FolderItem>
+    pub media: Vec<MediaRow>
+    pub media_total: i64
+    pub tags: Vec<TagRow>
+    pub network: NetworkInfo
+    pub counts: Counts
+    pub search: str
+    pub error_message: Option<str>
+    pub toast_message: Option<str>
+    pub pending: Vec<PendingLoad>
+    pub next_req: u32
+    pub active_folder: i64
+}
+
+pub fn State.open(init_state: str) -> State {
+    let mut_state: State = empty_state()
+    mut_state.route = .Dashboard
+    let _ = init_state
+    mut_state
+}
+
+/// A blank initial state before `init` starts loading.
+pub fn empty_state() -> State {
+    State {
+        route: .Dashboard,
+        connected: false,
+        loading: true,
+        folders: Vec.new<FolderItem>(),
+        media: Vec.new<MediaRow>(),
+        media_total: 0,
+        tags: Vec.new<TagRow>(),
+        network: NetworkInfo {},
+        counts: Counts {},
+        search: "",
+        error_message: Option.None,
+        toast_message: Option.None,
+        pending: Vec.new<PendingLoad>(),
+        next_req: 0u32,
+        active_folder: 0,
+    }
+}
+
+pub fn find_folder(s: State, id: i64) -> Option<FolderItem> {
+    for f in s.folders {
+        if f.id == id { return .Some(f.clone()) }
+    }
+    Option.None
+}
+
+pub fn find_media(s: State, id: i64) -> Option<MediaRow> {
+    for m in s.media {
+        if m.id == id { return .Some(m.clone()) }
+    }
+    Option.None
+}
+
+/// Mark a request pending and return its id.
+pub fn start_load(mut s: State, kind: LoadKind) -> u32 {
+    s.next_req += 1u32
+    s.pending.push(PendingLoad { req_id: s.next_req, kind })
+    s.next_req
+}
+
+/// Pick and remove the pending load for `req_id`.
+pub fn take_load(mut s: State, req_id: u32) -> Option<PendingLoad> {
+    let found: Option<PendingLoad> = Option.None
+    let at = 0u64
+    while at < s.pending.len() {
+        if s.pending[at].req_id == req_id {
+            found = Option.Some(PendingLoad { req_id, kind: s.pending[at].kind })
+            break
+        }
+        at += 1
+    }
+    match found {
+        .Some(_) => {
+            let i = at
+            while i + 1 < s.pending.len() {
+                s.pending[i] = PendingLoad { req_id: s.pending[i + 1].req_id, kind: s.pending[i + 1].kind }
+                i += 1
+            }
+            let _ = s.pending.pop() ?? PendingLoad { req_id: 0u32, kind: .Folders }
+            found
+        },
+        .None => found,
+    }
+}

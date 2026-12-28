@@ -1,0 +1,167 @@
+namespace photo_quest_web
+
+/// Load the data for the active route.
+pub fn load_route(mut s: State, mut cmds: web.Cmds<Msg>) {
+    s.loading = true
+    match s.route {
+        .Dashboard => {
+            let r1 = start_load(mut s, .Folders)
+            cmds.fetch_get(r1, "/folders")
+            let r2 = start_load(mut s, .MediaList)
+            cmds.fetch_get(r2, "/media?limit=60&sort=date")
+        },
+        .Timeline => {
+            let r = start_load(mut s, .MediaList)
+            cmds.fetch_get(r, "/media?limit=60&sort=date")
+        },
+        .Liked => {
+            let r = start_load(mut s, .MediaList)
+            cmds.fetch_get(r, "/media?liked=1&limit=60&sort=date")
+        },
+        .Folder(id) => {
+            s.active_folder = id
+            let r = start_load(mut s, .MediaList)
+            cmds.fetch_get(r, folder_media_url(id))
+        },
+        .Tags => {
+            let r = start_load(mut s, .Tags)
+            cmds.fetch_get(r, "/tags")
+        },
+        .Connections => {
+            let r = start_load(mut s, .Network)
+            cmds.fetch_get(r, "/network")
+        },
+        _ => (),
+    }
+}
+
+fn folder_media_url(id: i64) -> str {
+    let f = find_folder_dummy(id)
+    "/media?limit=60&sort=date&folder_id=${id}"
+}
+
+fn find_folder_dummy(id: i64) -> i64 { id }
+
+/// First call: wire popstate and start loading the active route.
+pub fn init(mut s: State, mut cmds: web.Cmds<Msg>) {
+    cmds.subscribe(1u32, "popstate")
+    cmds.set_title(route_title(s.route))
+    let r = start_load(mut s, .Network)
+    cmds.fetch_get(r, "/network")
+    load_route(mut s, mut cmds)
+}
+
+/// DOM events.
+pub fn on(mut s: State, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>) -> bool {
+    match move msg {
+        .Go(to) => {
+            if !web.ClickEvent.parse(ev.value).is_plain_left() { return false }
+            cmds.prevent_default()
+            if to == s.route { return false }
+            s.route = to
+            cmds.set_title(route_title(to))
+            cmds.push_state(path_of(to))
+            load_route(mut s, mut cmds)
+            true
+        },
+        .Refresh => {
+            let r = start_load(mut s, .Network)
+            cmds.fetch_get(r, "/network")
+            load_route(mut s, mut cmds)
+            true
+        },
+        .SearchInput => {
+            s.search = ev.value.clone()
+            true
+        },
+        .DismissError => {
+            s.error_message = Option.None
+            true
+        },
+        .DismissToast => {
+            s.toast_message = Option.None
+            true
+        },
+        .AddFolder => {
+            s.toast_message = Option.Some("Add folder is not wired yet in this build.")
+            true
+        },
+        .Like(id) => {
+            let r = start_load(mut s, .MediaList)
+            cmds.fetch_req(r, "PATCH", "/media/${id}/like", "")
+            true
+        },
+        .Unlike(id) => {
+            let r = start_load(mut s, .MediaList)
+            cmds.fetch_req(r, "DELETE", "/media/${id}/likes", "")
+            true
+        },
+        .ToggleSlideshow => false,
+        .Retry => {
+            load_route(mut s, mut cmds)
+            true
+        },
+    }
+}
+
+/// Host events: fetch replies and history navigation.
+pub fn notify(mut s: State, ev: web.HostEvent, mut cmds: web.Cmds<Msg>) -> bool {
+    match move ev {
+        .FetchOk(req_id, reply) => {
+            let Some(load) = take_load(mut s, req_id) else { return false }
+            finish_load(mut s, load.kind, reply)
+            true
+        },
+        .FetchErr(req_id, why) => {
+            let _ = take_load(mut s, req_id)
+            s.loading = false
+            s.error_message = Option.Some("Could not reach Photo Quest: ${why}")
+            true
+        },
+        .PopState(target) => {
+            let to = route_of(target)
+            s.route = to
+            cmds.set_title(route_title(to))
+            load_route(mut s, mut cmds)
+            true
+        },
+        _ => false,
+    }
+}
+
+fn finish_load(mut s: State, kind: LoadKind, reply: web.FetchReply) {
+    if reply.status < 200u32 || reply.status >= 300u32 {
+        s.loading = false
+        if reply.status == 0u32 {
+            s.error_message = Option.Some("Could not reach Photo Quest.")
+        }
+        return
+    }
+    match kind {
+        .Folders => {
+            s.folders = parse_folders(reply.body)
+            s.counts.folders = s.folders.len().to_i64()
+            s.connected = true
+            s.loading = false
+        },
+        .MediaList => {
+            let (rows, total) = parse_media_rows(reply.body)
+            s.media = rows
+            s.media_total = total
+            if s.route is .Liked { s.counts.liked = total }
+            if s.route is .Timeline { s.counts.library = total }
+            s.connected = true
+            s.loading = false
+        },
+        .Tags => {
+            s.tags = parse_tags(reply.body)
+            s.counts.tags = s.tags.len().to_i64()
+            s.connected = true
+            s.loading = false
+        },
+        .Network => {
+            s.network = parse_network(reply.body)
+            s.connected = true
+        },
+    }
+}

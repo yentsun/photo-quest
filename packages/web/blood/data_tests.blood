@@ -1,0 +1,24 @@
+namespace photo_quest_web
+
+test "parse folders sample" {
+    let body = "[{\"id\":1,\"path\":\"C:\\\\tmp\",\"name\":null,\"parentId\":null,\"mediaCount\":3,\"imageCount\":3,\"videoCount\":0,\"previewMediaId\":3,\"thumbnailMediaId\":null,\"thumbnailTime\":null,\"subtreeMediaCount\":3,\"subtreeImageCount\":3,\"subtreeVideoCount\":0}]"
+    let f = parse_folders(body)
+    assert f.len() == 1u64
+    assert f[0].id == 1i64
+    assert f[0].media_count == 3i64
+    assert f[0].preview_media_id is .Some(3)
+    assert folder_display_name(f[0]) == "tmp"
+    assert folder_total(f[0]) == 3i64
+}
+
+test "parse media rows and tags" {
+    let media = "{\"total\":2,\"items\":[{\"id\":1,\"title\":\"a\",\"type\":\"image\",\"likes\":2},{\"id\":2,\"title\":\"b\",\"type\":\"video\"}]}"
+    let (rows, total) = parse_media_rows(media)
+    assert total == 2i64
+    assert rows.len() == 2u64
+    assert rows[0].media_type == "image"
+    assert rows[0].likes == 2i64
+    let tags = parse_tags("[{\"name\":\"sky\",\"count\":4}]")
+    assert tags.len() == 1u64
+    assert tags[0].count == 4i64
+}

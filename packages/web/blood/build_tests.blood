@@ -1,13 +1,12 @@
 namespace photo_quest_web
 
-test "index shell declares the ui.web surface host" {
+test "spa shell declares the blood-web island mount" {
     let html = index_html()
-    assert html.contains("id=\"surface\"")
-    assert html.contains("id=\"back\"")
-    assert html.contains("id=\"labels\"")
-    assert html.contains("id=\"access\"")
-    assert html.contains("/host.js")
-    assert html.contains("/manifest.webmanifest")
+    assert html.contains("data-bw-island=\"app\"")
+    assert html.contains("data-bw-src=\"/app.wasm\"")
+    assert html.contains("/blood-dom.min.js")
+    assert html.contains("/index.css")
+    assert html.contains("<div id=\"app\"")
 }
 
 test "manifest and service worker describe the offline shell" {
@@ -15,9 +14,7 @@ test "manifest and service worker describe the offline shell" {
     assert manifest.contains("\"display\": \"standalone\"")
     assert manifest.contains("logo512.png")
     let sw = service_worker()
-    assert sw.contains("photo-quest-v1")
-    assert sw.contains("/surface.wasm")
-    let host = http_host_js()
-    assert host.contains("./js/host.js")
-    assert host.contains("/sw.js")
+    assert sw.contains("photo-quest-v2")
+    assert sw.contains("/app.wasm")
+    assert sw.contains("/blood-dom.min.js")
 }

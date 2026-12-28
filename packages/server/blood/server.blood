@@ -94,7 +94,9 @@ priv fn serve_static(pathname: str) -> Option<http.Response> needs { std.sys.Fs,
     if !is_file(file) { return .None }
     let bytes = std.sys.Fs.read(file) catch { std.sys.IoError { .. } => return .None }
     let ct = mime_for(path_extname(file))
-    let r = http.Response.bytes(200u16, bytes).with_content_type(ct)
+    let r = http.Response.bytes(200u16, bytes)
+        .with_content_type(ct)
+        .with_header("Cache-Control", "no-cache")
     Option.Some(r)
 }
 
